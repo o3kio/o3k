@@ -309,32 +309,91 @@ runner. Run unit coverage with
 successor candidate acceptance records for the three-domain SPEC-0052 §8 gate
 (one controller plus two distinct compute hypervisors). It never modifies or
 overwrites `acceptance-matrix.json` (RC1) or `acceptance-matrix-rc2.json` (RC2),
-never weakens `test-acceptance-matrix-rc2.py`, and always writes a brand-new file
-atomically (`O_CREAT|O_EXCL`) to an absolute path outside the historical matrix
-names. Four-domain supplemental records (`advertised_claim: false`) are out of
-scope for this tool and must never be mixed with the three-domain gate.
+never weakens `test-acceptance-matrix-rc2.py`, and writes a brand-new file via
+atomic no-replace publication: bytes are written and `fsync`ed to a temporary
+file in the destination directory, mode is set to `0644` (not world-writable),
+and `os.link(tmp, out)` atomically creates `out` only if it does not already
+exist (`FileExistsError` is a clean refusal; temporary files are always
+unlinked). Four-domain supplemental records (`advertised_claim: false`) are out
+of scope and must never be mixed with the three-domain gate.
 
 Generated records are **schema-identical** to RC2: exact `RECORD_KEYS`, exact
 seven `candidate_identity` keys, exact check item keys
-`{id, requirement, status, evidence}`, and the exact three-domain topology. All
-16 check `id`/`requirement` pairs are copied from RC2 and cross-checked against
-SPEC-0052 §8 headings on `verify`. `tree_sha`, `manifest_sha256`, and the optional
-bundle signature digest are bound inside `candidate_identity.note` because
-`candidate_identity` has a fixed key set.
+`{id, requirement, status, evidence}`, exact three-domain topology, and exact
+byte-identical `evidence_policy` copied from RC2 (its non-promotion text is fixed;
+`verify` requires `evidence_policy == RC2's value` and `--evidence-policy-note`
+does not exist). All 16 check `id`/`requirement` pairs are copied from RC2 and
+cross-checked against SPEC-0052 §8 headings on `verify`.
 
 - **BOUND vs authenticated:** `generate` binds operator-supplied digests with
   `candidate_identity.status` and `candidate_identity_status` set to `BOUND` and
   `candidate_identity.authenticated: false`. `BOUND` means digests are recorded,
   not that release signatures were verified. Digests are operator-supplied
   unless `--verify-local-git` is passed, which requires `<tag>^{commit}` and
-  `<tag>^{tree}` to equal `--source-sha` and `--tree-sha`. Release
-  authentication is proven only by check 1 (`Release authentication`) reaching
-  `PASS` with non-empty evidence; `authenticated_release_acceptance_passed: true`
-  is accepted by `verify` only when top-level `status` is `PASS`, all 16 checks
-  are `PASS`, and identity is bound. `owner_go_recorded: true` is additionally
-  accepted only when `verify` is given `--owner-go-record` and
-  `--owner-go-sha256` matching the owner-GO file bytes. Tags `v0.4.0*`,
-  `v0.4.1-rc.1`, and `v0.4.1-rc.2` are refused.
+  `<tag>^{tree}` to equal `--source-sha` and `--tree-sha`. Tags `v0.4.0*` (all
+  `v0.4.0` prereleases and `v0.4.0` itself), `v0.4.1-rc.1`, and `v0.4.1-rc.2` are
+  refused. Tags and hex digests use full-string lowercase matching (trailing
+  newlines are rejected) and all-zero digests are refused.
+- **Exact `candidate_identity.note` grammar:** the string must be exactly
+  `tree_sha=<40 lowercase hex>; manifest_sha256=<64 lowercase hex>` with an
+  optional suffix `; candidate_bundle_signature_sha256=<64 lowercase hex>` and
+  nothing else (parsed by anchored fullmatch plus canonical string rebuild, so
+  prefixes, suffixes, reordering, or duplicate fields are rejected). Tree and
+  manifest digests are validated as non-zero hex.
+
+Evidence items have exact shape
+`{"path": "<relative POSIX path>", "sha256": "<64 lowercase hex>"}` and every
+entry is validated on every non-`NOT_RUN` check (`NOT_RUN` checks must have
+`evidence: []`). `..` traversal, `.` segments, absolute paths, backslashes,
+NULs, symlinks, and any reference to RC1/RC2 matrix filenames, sha256 digests,
+or JSON files shaped like acceptance matrices (`checks` +
+`candidate_identity`) are rejected — including renamed or copied historical
+matrices. With `--evidence-root`, each referenced file is re-hashed; without it,
+only format/consistency rules that do not need file bytes are checked.
+
+### Status mapping and evidence-root requirement
+
+| Top-level `status` | Required check combination | Flags required |
+| --- | --- | --- |
+| `NOT_RUN` | all 16 checks `NOT_RUN` | auth=false, owner_go=false |
+| `FAIL` | at least one check `FAIL` | auth=false, owner_go=false |
+| `BLOCKED` | no `FAIL`, not all `NOT_RUN`, and at least one `BLOCKED`/`NOT_RUN` | auth=false, owner_go=false |
+| `PASS` | all 16 checks `PASS` (bidirectional: all 16 `PASS` also forces top `PASS`) | auth=true; owner_go optional |
+
+`authenticated_release_acceptance_passed: true` is accepted only when top-level
+`status` is `PASS` and all 16 checks (including check 1 release authentication
+with evidence) are `PASS`. `--evidence-root` is **required** (hard failure)
+whenever any check is `PASS`, top-level status is `PASS`, or the auth or owner
+flag is `true`. Without `--evidence-root`, `verify` can only succeed on matrices
+with zero `PASS` checks, no `PASS` claims, and both flags false, and prints a
+structural-only scope note to stderr.
+
+### Owner-GO record schema
+
+`owner_go_recorded: true` additionally requires `status == "PASS"`,
+`authenticated_release_acceptance_passed == true`, and CLI flags
+`--owner-go-record PATH --owner-go-sha256 HEX64`. `PATH` must be a regular,
+non-symlink, non-empty file located inside the resolved `--evidence-root`, its
+sha256 must equal `--owner-go-sha256` (and not the empty-file digest), and its
+bytes must parse as a JSON object with **exactly** these five keys and values
+bound to the matrix:
+
+```json
+{
+  "decision": "GO",
+  "tag": "<candidate tag>",
+  "source_sha": "<bound 40-hex source_sha>",
+  "artifact_sha256": "<bound 64-hex artifact_sha256>",
+  "manifest_sha256": "<bound 64-hex manifest_sha256>"
+}
+```
+
+`decision` must be the string `"GO"`; `tag`, `source_sha`, `artifact_sha256`, and
+`manifest_sha256` must exactly equal the matrix's bound tag, identity
+`source_sha`, identity `artifact_sha256`, and the `manifest_sha256` parsed from
+`candidate_identity.note`.
+
+### Verification boundary
 
 ```sh
 # Campaign-time generation (NOT_RUN starter; parent directory must exist):
@@ -348,20 +407,17 @@ python3 tests/ea-qualification/build-candidate-acceptance-matrix.py generate \
   --manifest-sha256 <64-lowercase-hex> \
   --verify-local-git
 
-# Verify structure and re-hash every referenced evidence file:
+# Verify structure, state consistency, binding, and re-hash evidence files:
 python3 tests/ea-qualification/build-candidate-acceptance-matrix.py verify \
   --matrix /absolute/path/to/campaign/acceptance-matrix-rc3.json \
   --expect-tag v0.4.1-rc.3 \
   --evidence-root /absolute/path/to/campaign
 ```
 
-Evidence items have exact shape
-`{"path": "<relative POSIX path>", "sha256": "<64 lowercase hex>"}`; `..`
-traversal, absolute paths, symlinks, and any reference to RC1/RC2 matrix files
-are rejected. With `--evidence-root`, each file is re-hashed; without it,
-`verify` validates structure only and prints a warning on stderr. `PASS` checks
-require non-empty evidence; check statuses are restricted to `NOT_RUN`,
-`BLOCKED`, `FAIL`, and `PASS`.
+`verify` verifies schema, state-machine consistency, candidate binding, and
+file digest presence/consistency — it **cannot** prove an external test's
+assertion truth by itself. Final release GO still requires campaign evidence
+review, protected CI, and owner GO.
 
 Do not commit a static `acceptance-matrix-rc3.json` before a real campaign and
 candidate digests exist, and never commit a matrix marked `PASS` without real,
