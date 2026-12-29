@@ -45,6 +45,10 @@ fi
 # orchestration (issue #1425 / ADR-0194). Runs before cargo binary builds.
 bash "$ROOT_DIR/tests/remote-compute-installer.sh"
 
+# ADR-0194 campaign orchestrator preflight, token-stream hygiene, and failure
+# evidence contracts with mocked transport (issue #1432). Runs before cargo.
+bash "$ROOT_DIR/tests/ea-qualification/test-remote-campaign-install.sh"
+
 # Reviewed remote-enrollment wiring is explicit and opt-in. Keep the guard
 # anchored to the production TLS/config entry points and all three canonical
 # authorities so an unintended listener cannot pass through a stale negative
