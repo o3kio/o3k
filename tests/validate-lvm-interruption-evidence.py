@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Fail-closed structural validator for #1436 LVM interruption guest evidence."""
+"""Fail-closed structural and on-disk validator for #1436 LVM interruption evidence."""
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 from contextlib import redirect_stderr
@@ -15,6 +17,7 @@ from contextlib import redirect_stderr
 ARTIFACT_TYPE = "o3k-lvm-interruption-evidence-v1"
 PHASES = ("disk-selected", "pv-created", "vg-created", "pool-created", "owned")
 OUTCOMES = {"resumed": 0, "clean_rebuild_required": 2}
+BINDING_MODES = {"bundle-manifest", "git-checkout-and-bundle-manifest"}
 
 TOP_KEYS = {
     "artifact_type",
@@ -36,8 +39,11 @@ CANDIDATE_KEYS = {
     "tree_sha",
     "artifact_sha256",
     "installer_sha256",
+    "bundle_installer_script_sha256",
     "bundle_manifest_sha256",
     "bundle_sha256sums_sha256",
+    "source_binding_mode",
+    "release_artifact_sha256_in_manifest",
 }
 FAULT_KEYS = {"phase", "first_status", "fault_reached", "log_sha256"}
 RETRY_KEYS = {"status", "outcome", "log_sha256"}
@@ -59,6 +65,8 @@ CANARY_KEYS = {
     "byte_sha256_after",
     "unchanged",
 }
+SUM_LINE_RE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
+LOG_NAMES = ("fault.stdout.log", "fault.stderr.log", "retry.stdout.log", "retry.stderr.log")
 
 
 def _hex(value, length: int, label: str, errors: list[str]) -> None:
@@ -107,8 +115,18 @@ def validate_evidence(data) -> list[str]:
     if _exact_keys(candidate, CANDIDATE_KEYS, "candidate", errors):
         _hex(candidate["source_sha"], 40, "candidate.source_sha", errors)
         _hex(candidate["tree_sha"], 40, "candidate.tree_sha", errors)
-        for field in ("artifact_sha256", "installer_sha256", "bundle_manifest_sha256", "bundle_sha256sums_sha256"):
+        for field in (
+            "artifact_sha256",
+            "installer_sha256",
+            "bundle_installer_script_sha256",
+            "bundle_manifest_sha256",
+            "bundle_sha256sums_sha256",
+        ):
             _hex(candidate[field], 64, f"candidate.{field}", errors)
+        if candidate["source_binding_mode"] not in BINDING_MODES or not isinstance(candidate["source_binding_mode"], str):
+            errors.append("candidate.source_binding_mode is invalid")
+        if type(candidate["release_artifact_sha256_in_manifest"]) is not bool:
+            errors.append("candidate.release_artifact_sha256_in_manifest must be boolean")
 
     fault = data["fault"]
     if _exact_keys(fault, FAULT_KEYS, "fault", errors):
@@ -169,15 +187,95 @@ def validate_evidence(data) -> list[str]:
     return errors
 
 
-def load_and_validate(path: pathlib.Path) -> list[str]:
+def combined_log_digest(out_bytes: bytes, err_bytes: bytes) -> str:
+    return hashlib.sha256(out_bytes + b"\n--stderr--\n" + err_bytes).hexdigest()
+
+
+def _verify_sums_and_logs(directory: pathlib.Path, data: dict) -> list[str]:
+    errors: list[str] = []
+    sums_path = directory / "SHA256SUMS"
+    if sums_path.is_symlink() or not sums_path.is_file():
+        return ["missing or unsafe SHA256SUMS in evidence directory"]
     try:
-        if path.is_symlink() or not path.is_file():
-            return [f"missing or unsafe evidence file: {path}"]
+        lines = sums_path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return [f"cannot read SHA256SUMS: {error}"]
+    if not lines:
+        return ["SHA256SUMS is empty"]
+    listed: dict[str, str] = {}
+    for line in lines:
+        match = SUM_LINE_RE.fullmatch(line)
+        if not match:
+            errors.append(f"malformed SHA256SUMS line: {line!r}")
+            continue
+        digest, name = match.groups()
+        if name == "SHA256SUMS" or name in listed:
+            errors.append(f"duplicate or forbidden SHA256SUMS name: {name}")
+        listed[name] = digest
+    actual_entries = {entry.name for entry in directory.iterdir() if entry.name != "SHA256SUMS"}
+    if set(listed) != actual_entries:
+        errors.append(
+            f"SHA256SUMS file set mismatch (missing={sorted(actual_entries - set(listed))}, "
+            f"absent={sorted(set(listed) - actual_entries)})"
+        )
+    for name, expected in listed.items():
+        entry = directory / name
+        if entry.is_symlink() or not entry.is_file():
+            errors.append(f"listed evidence entry is missing, non-regular, or symlink: {name}")
+            continue
+        if hashlib.sha256(entry.read_bytes()).hexdigest() != expected:
+            errors.append(f"SHA256SUMS digest mismatch for {name}")
+
+    for kind in ("fault", "retry"):
+        out_name = f"{kind}.stdout.log"
+        err_name = f"{kind}.stderr.log"
+        out_path, err_path = directory / out_name, directory / err_name
+        if any(p.is_symlink() or not p.is_file() for p in (out_path, err_path)):
+            errors.append(f"missing or unsafe redacted logs for {kind}")
+            continue
+        actual = combined_log_digest(out_path.read_bytes(), err_path.read_bytes())
+        if actual != data.get(kind, {}).get("log_sha256"):
+            errors.append(f"{kind}.log_sha256 does not match redacted log files on disk")
+    return errors
+
+
+def load_and_validate(path: pathlib.Path) -> list[str]:
+    if path.is_symlink() or not path.is_file():
+        return [f"missing or unsafe evidence file: {path}"]
+    try:
         with path.open(encoding="utf-8") as stream:
             data = json.load(stream)
     except (OSError, ValueError) as error:
         return [f"cannot read evidence JSON: {error}"]
-    return validate_evidence(data)
+    errors = validate_evidence(data)
+    if errors:
+        return errors
+    return _verify_sums_and_logs(path.parent, data)
+
+
+def _write_sums(directory: pathlib.Path) -> None:
+    names = sorted(p.name for p in directory.iterdir() if p.is_file() and p.name != "SHA256SUMS")
+    lines = "".join(f"{hashlib.sha256((directory / n).read_bytes()).hexdigest()}  {n}\n" for n in names)
+    (directory / "SHA256SUMS").write_text(lines, encoding="utf-8")
+
+
+def _make_fixture_dir(directory: pathlib.Path, doc: dict) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "fault.stdout.log").write_bytes(b"fault stdout redacted\n")
+    (directory / "fault.stderr.log").write_bytes(b"deterministic installer fault at pv-created\n")
+    (directory / "retry.stdout.log").write_bytes(b"retry stdout redacted\n")
+    (directory / "retry.stderr.log").write_bytes(b"retry ok\n")
+    (directory / "status").write_text("result=PASS\nstatus=PASS\n", encoding="utf-8")
+    (directory / "lvm-before-vgs.json").write_text('{"report":[{"vg":[]}]}\n', encoding="utf-8")
+    doc = copy.deepcopy(doc)
+    doc["fault"]["log_sha256"] = combined_log_digest(
+        (directory / "fault.stdout.log").read_bytes(), (directory / "fault.stderr.log").read_bytes()
+    )
+    doc["retry"]["log_sha256"] = combined_log_digest(
+        (directory / "retry.stdout.log").read_bytes(), (directory / "retry.stderr.log").read_bytes()
+    )
+    (directory / "evidence.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    _write_sums(directory)
 
 
 def _self_test() -> int:
@@ -189,11 +287,14 @@ def _self_test() -> int:
             "tree_sha": "b" * 40,
             "artifact_sha256": "c" * 64,
             "installer_sha256": "d" * 64,
+            "bundle_installer_script_sha256": "9" * 64,
             "bundle_manifest_sha256": "e" * 64,
             "bundle_sha256sums_sha256": "f" * 64,
+            "source_binding_mode": "bundle-manifest",
+            "release_artifact_sha256_in_manifest": True,
         },
-        "fault": {"phase": "pv-created", "first_status": 97, "fault_reached": True, "log_sha256": "1" * 64},
-        "retry": {"status": 0, "outcome": "resumed", "log_sha256": "2" * 64},
+        "fault": {"phase": "pv-created", "first_status": 97, "fault_reached": True, "log_sha256": ""},
+        "retry": {"status": 0, "outcome": "resumed", "log_sha256": ""},
         "storage": {"device": "/dev/vdb", "stable_id_sha256": "3" * 64},
         "transaction": {
             "transaction_id": "4" * 64,
@@ -238,6 +339,8 @@ def _self_test() -> int:
         mutate(["fault", "phase"], "manifest"),
         mutate(["candidate", "source_sha"], "z" * 40),
         mutate(["candidate", "artifact_sha256"], "0" * 64),
+        mutate(["candidate", "source_binding_mode"], "silent-skip"),
+        mutate(["candidate", "release_artifact_sha256_in_manifest"], "true"),
         mutate(["storage", "stable_id_sha256"], "ABC"),
         mutate(["retry", "status"], "0"),
         mutate(["retry", "status"], 2),
@@ -249,25 +352,55 @@ def _self_test() -> int:
         lambda doc: doc.pop("canary"),
         mutate(["transaction", "phase_after_retry"], "pool-created"),
     ]
-    if validate_evidence(valid):
-        return 1
+    sink = io.StringIO()
     with tempfile.TemporaryDirectory() as tmp:
-        good = pathlib.Path(tmp) / "good.json"
-        good.write_text(json.dumps(valid), encoding="utf-8")
-        sink = io.StringIO()
+        root = pathlib.Path(tmp)
+        good_dir = root / "good"
+        _make_fixture_dir(good_dir, valid)
+        good_ev = good_dir / "evidence.json"
         with redirect_stderr(sink):
-            if main([str(good)]) != 0:
+            if main([str(good_ev)]) != 0:
+                print("self-test valid on-disk fixture failed", file=sys.stderr)
                 return 1
+
+        # Structural tampers: rewrite evidence.json and regenerate SHA256SUMS so
+        # only validate_evidence can reject them (never an accidental sums failure).
         for index, tamper in enumerate(tampers):
             doc = copy.deepcopy(valid)
             tamper(doc)
-            if not validate_evidence(doc):
-                print(f"self-test tamper {index} was not rejected", file=sys.stderr)
-                return 1
-            bad = pathlib.Path(tmp) / f"bad-{index}.json"
-            bad.write_text(json.dumps(doc), encoding="utf-8")
+            _make_fixture_dir(root / f"struct-{index}", doc)
             with redirect_stderr(sink):
-                if main([str(bad)]) != 2:
+                if main([str(root / f"struct-{index}" / "evidence.json")]) != 2:
+                    print(f"self-test structural tamper {index} was not rejected", file=sys.stderr)
+                    return 1
+
+        def fresh_copy(name: str) -> pathlib.Path:
+            dest = root / name
+            shutil.copytree(good_dir, dest)
+            return dest
+
+        # 1. Redacted log edit WITH regenerated SHA256SUMS: sums pass, log sha fails.
+        d1 = fresh_copy("log-edit-resummed")
+        with (d1 / "fault.stderr.log").open("ab") as f:
+            f.write(b"edited line\n")
+        _write_sums(d1)
+        # 2. Unlisted extra file in directory.
+        d2 = fresh_copy("unlisted-extra")
+        (d2 / "rogue-unlisted.txt").write_text("rogue\n", encoding="utf-8")
+        # 3. Missing SHA256SUMS.
+        d3 = fresh_copy("missing-sums")
+        (d3 / "SHA256SUMS").unlink()
+        # 4. Redacted log edit WITHOUT updating SHA256SUMS.
+        d4 = fresh_copy("log-edit-unsummed")
+        with (d4 / "retry.stdout.log").open("ab") as f:
+            f.write(b"tampered\n")
+        # 5. Listed non-log file deleted.
+        d5 = fresh_copy("listed-missing")
+        (d5 / "status").unlink()
+        for case_dir in (d1, d2, d3, d4, d5):
+            with redirect_stderr(sink):
+                if main([str(case_dir / "evidence.json")]) != 2:
+                    print(f"self-test on-disk tamper {case_dir.name} was not rejected", file=sys.stderr)
                     return 1
     print("self-test PASS")
     return 0

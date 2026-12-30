@@ -20,22 +20,31 @@
 #   O3K_EA_SOURCE_SHA                40 lowercase hex (candidate commit)
 #   O3K_EA_TREE_SHA                  40 lowercase hex (candidate tree)
 #   O3K_RELEASE_ARTIFACT_SHA256      64 lowercase hex (release artifact digest)
-#   O3K_EXPECTED_INSTALLER_SHA256    64 lowercase hex (bundle packaging/install.sh)
+#   O3K_EXPECTED_INSTALLER_SHA256    64 lowercase hex (manifest.installer_sha256,
+#                                    i.e. outer get-o3k.sh installer asset sha)
 #   O3K_INTERRUPTION_EVIDENCE_DIR    fresh unused absolute path outside /etc
 #   O3K_LVM_VOLUME_GROUP             dedicated O3K VG (safe LVM charset)
 #   O3K_LVM_THIN_POOL                dedicated thin pool (distinct from VG)
-# Optional environment / CLI:
-#   O3K_EA_CANDIDATE_REPO            checkout whose HEAD and HEAD^{tree} must
+# Source binding (exactly one mode required; bundle manifest.json source_commit,
+# source_tree, and installer_sha256 are ALWAYS verified against these pins):
+#   O3K_EA_CANDIDATE_REPO            git checkout whose HEAD and HEAD^{tree}
 #                                    equal O3K_EA_SOURCE_SHA / O3K_EA_TREE_SHA
+#                                    (mode: git-checkout-and-bundle-manifest)
+#   O3K_EA_BIND_FROM_MANIFEST=1      explicit bundle-manifest-only binding when
+#                                    no git checkout exists on the guest
+#                                    (mode: bundle-manifest; mutually exclusive
+#                                    with O3K_EA_CANDIDATE_REPO)
+# Optional CLI:
 #   --fault-phase PHASE              overrides O3K_TEST_FAULT_PHASE
 #   --help                           prints usage and exits 0
+# Bundle packaging/install.sh SHA-256 is also verified by bundle SHA256SUMS and
+# recorded separately as candidate.bundle_installer_script_sha256. The sibling
+# tests/validate-lvm-interruption-evidence.py must sit beside this script.
 # Exit codes: 0 verified PASS; 77 NOT_RUN (missing prerequisite, non-root,
 # non-Ubuntu-24.04, non-block/non-blank device, unavailable loop); 2 FAIL
-# (forged/mismatched attestation or digest, invariant violation, fault seam not
-# reached, unexpected retry result, canary or foreign-LVM mutation).
-# Test seams (never needed on a real guest): O3K_TEST_OS_RELEASE,
-# O3K_TEST_CONFIG_DIR, O3K_TEST_INSTALL_PREFIX, O3K_TEST_SCRATCH_ROOT,
-# O3K_TEST_LOOP_CONTROL.
+# (forged/mismatched attestation, manifest or digest, missing source binding or
+# validator, invariant violation, fault seam not reached, unexpected retry
+# result, canary or foreign-LVM mutation).
 set -Eeuo pipefail
 
 LVM_IR_ARTIFACT_TYPE="o3k-lvm-interruption-evidence-v1"
@@ -47,10 +56,23 @@ usage() {
 
 is_root_user() { [[ "${EUID}" == 0 ]]; }
 is_block_device() { [[ -b "$1" ]]; }
-os_release_path() { printf '%s' "${O3K_TEST_OS_RELEASE:-/etc/os-release}"; }
+os_release_file() { printf '/etc/os-release'; }
+runner_config_dir() { printf '/etc/o3k'; }
+install_prefix() { printf '/usr/local'; }
+scratch_root_dir() { printf '/var/tmp'; }
+loop_control_path() { printf '/dev/loop-control'; }
 os_release_field() {
   [[ -r "$2" ]] || return 1
   awk -F= -v key="$1" '$1 == key {sub(/^[^=]*=/, ""); gsub(/^"|"$/, ""); print; exit}' "$2"
+}
+check_os() {
+  local file="${1:-$(os_release_file)}" os_id os_version
+  os_id="$(os_release_field ID "$file" || true)"
+  os_version="$(os_release_field VERSION_ID "$file" || true)"
+  [[ "$os_id" == ubuntu && "$os_version" == 24.04 ]] || {
+    echo "guest must be Ubuntu 24.04 (found ID=$os_id VERSION_ID=$os_version)" >&2
+    return 1
+  }
 }
 read_stable_id() {
   udevadm info --query=property --name "$1" 2>/dev/null | awk -F= '/^(ID_SERIAL|ID_WWN)=/{print $2; exit}'
@@ -60,7 +82,7 @@ loop_prereq_available() {
   for tool in truncate losetup pvcreate vgcreate lvcreate pvs vgs lvs; do
     command -v "$tool" >/dev/null 2>&1 || return 1
   done
-  [[ -e "${O3K_TEST_LOOP_CONTROL:-/dev/loop-control}" ]]
+  [[ -e "$(loop_control_path)" ]]
 }
 raw_storage_admission() {
   local bundle="$1" device="$2"
@@ -73,18 +95,20 @@ raw_storage_admission() {
 }
 canary_lv_device_path() { printf '/dev/%s/%s' "$LVM_IR_CANARY_VG" "$LVM_IR_CANARY_LV"; }
 
+# Full 16 MiB canary LV (-L 16M); hashes cover the entire LV, not a prefix.
 canary_write_pattern() {
   python3 -B - "$1" <<'PY'
 import hashlib, sys
 path = sys.argv[1]
+size = 16 * 1024 * 1024
 seed = b"o3k-lvm-foreign-canary-fixed-seed-v1"
 out = bytearray()
 counter = 0
-while len(out) < 1048576:
+while len(out) < size:
     out.extend(hashlib.sha256(seed + counter.to_bytes(4, "big")).digest())
     counter += 1
 with open(path, "wb") as stream:
-    stream.write(out[:1048576])
+    stream.write(out[:size])
     stream.flush()
 PY
 }
@@ -92,11 +116,17 @@ PY
 canary_read_sha() {
   python3 -B - "$1" <<'PY'
 import hashlib, sys
-with open(sys.argv[1], "rb") as stream:
-    data = stream.read(1048576)
-if len(data) != 1048576:
+size = 16 * 1024 * 1024
+buf = bytearray()
+with open(sys.argv[1], "rb", buffering=0) as stream:
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+if len(buf) != size:
     raise SystemExit(2)
-print(hashlib.sha256(data).hexdigest())
+print(hashlib.sha256(buf).hexdigest())
 PY
 }
 
@@ -104,7 +134,7 @@ redact_log() {
   python3 -B - "$1" "$2" <<'PY'
 import os, re, sys
 raw = open(sys.argv[1], "rb").read().decode("utf-8", errors="replace")
-pattern = re.compile(r"(?i)\b(password|passwd|token|secret|api_key)\s*[=:]\s*[^\s'\"]+")
+pattern = re.compile(r"(?i)\b((?:[A-Za-z0-9]+_)*(?:password|passwd|token|secret|api_key))\s*[=:]\s*[^\s'\"]+")
 cleaned = pattern.sub(lambda m: m.group(1) + "=<redacted>", raw)
 tmp = sys.argv[2] + ".tmp"
 with open(tmp, "w", encoding="utf-8") as stream:
@@ -126,11 +156,11 @@ PY
 
 snapshot_lvm() {
   local label="$1" dir="$LVM_IR_EVIDENCE_DIR"
-  pvs --readonly --reportformat json --units b --nosuffix --options pv_name,vg_name,pv_uuid \
+  pvs --readonly --reportformat json --units b --nosuffix --options pv_name,vg_name,pv_uuid,pv_size \
     >"$dir/${label}-pvs.json" 2>/dev/null || return 2
-  vgs --readonly --reportformat json --units b --nosuffix --options vg_name,vg_uuid \
+  vgs --readonly --reportformat json --units b --nosuffix --options vg_name,vg_uuid,vg_size,vg_attr \
     >"$dir/${label}-vgs.json" 2>/dev/null || return 2
-  lvs --readonly --reportformat json --units b --nosuffix --options lv_name,vg_name,lv_uuid,lv_attr \
+  lvs --readonly --reportformat json --units b --nosuffix --options lv_name,vg_name,lv_uuid,lv_attr,lv_size \
     >"$dir/${label}-lvs.json" 2>/dev/null || return 2
   chmod 0600 "$dir/${label}-pvs.json" "$dir/${label}-vgs.json" "$dir/${label}-lvs.json"
 }
@@ -149,11 +179,11 @@ def keep_vg(row_vg):
     return row_vg != o3k_vg if mode == "foreign" else row_vg == o3k_vg
 def keep_pv(row):
     return (row.get("pv_name") != raw_dev) if mode == "foreign" else (row.get("pv_name") == raw_dev)
-pvs = sorted((r.get("pv_name", ""), r.get("vg_name", ""), r.get("pv_uuid", ""))
+pvs = sorted((r.get("pv_name", ""), r.get("vg_name", ""), r.get("pv_uuid", ""), r.get("pv_size", ""))
              for r in rows(pvs_p, "pv") if keep_pv(r))
-vgs = sorted((r.get("vg_name", ""), r.get("vg_uuid", ""))
+vgs = sorted((r.get("vg_name", ""), r.get("vg_uuid", ""), r.get("vg_size", ""), r.get("vg_attr", ""))
              for r in rows(vgs_p, "vg") if keep_vg(r.get("vg_name", "")))
-lvs = sorted((r.get("vg_name", ""), r.get("lv_name", ""), r.get("lv_uuid", ""))
+lvs = sorted((r.get("vg_name", ""), r.get("lv_name", ""), r.get("lv_uuid", ""), r.get("lv_attr", ""), r.get("lv_size", ""))
              for r in rows(lvs_p, "lv") if keep_vg(r.get("vg_name", "")))
 payload = json.dumps({"pvs": pvs, "vgs": vgs, "lvs": lvs}, sort_keys=True, separators=(",", ":"))
 print(hashlib.sha256(payload.encode()).hexdigest())
@@ -301,7 +331,8 @@ write_pass_evidence() {
     "$LVM_IR_CANONICAL_DEVICE" "$LVM_IR_STABLE_ID_SHA" \
     "$LVM_IR_TX_ID" "$LVM_IR_INSTALLATION_ID" "$LVM_IR_TX_PHASE_BEFORE" "$LVM_IR_TX_PHASE_AFTER" "$LVM_IR_TX_SHA_BEFORE" \
     "$LVM_IR_CANARY_VG" "$LVM_IR_CANARY_LV" "$LVM_IR_CANARY_PV_UUID" "$LVM_IR_CANARY_VG_UUID" "$LVM_IR_CANARY_LV_UUID" \
-    "$LVM_IR_CANARY_SHA_BEFORE" "$LVM_IR_CANARY_SHA_AFTER" <<'PY'
+    "$LVM_IR_CANARY_SHA_BEFORE" "$LVM_IR_CANARY_SHA_AFTER" \
+    "$LVM_IR_BUNDLE_INSTALLER_SHA" "$LVM_IR_SOURCE_BINDING_MODE" "$LVM_IR_RELEASE_ARTIFACT_IN_MANIFEST" <<'PY'
 import json, os, sys
 a = sys.argv[1:]
 target = a[0]
@@ -310,8 +341,9 @@ doc = {
     "schema_version": 1,
     "candidate": {
         "source_sha": a[2], "tree_sha": a[3], "artifact_sha256": a[4],
-        "installer_sha256": a[5], "bundle_manifest_sha256": a[6],
-        "bundle_sha256sums_sha256": a[7],
+        "installer_sha256": a[5], "bundle_installer_script_sha256": a[27],
+        "bundle_manifest_sha256": a[6], "bundle_sha256sums_sha256": a[7],
+        "source_binding_mode": a[28], "release_artifact_sha256_in_manifest": a[29] == "true",
     },
     "fault": {"phase": a[8], "first_status": 97, "fault_reached": True, "log_sha256": a[9]},
     "retry": {"status": int(a[10]), "outcome": a[11], "log_sha256": a[12]},
@@ -346,7 +378,7 @@ main() {
   umask 077
   LVM_IR_EVIDENCE_DIR=""
   LVM_IR_LOCAL_TMP=""
-  LVM_IR_SCRATCH_ROOT="${O3K_TEST_SCRATCH_ROOT:-/var/tmp}"
+  LVM_IR_SCRATCH_ROOT="$(scratch_root_dir)"
   LVM_IR_FAULT_RC=""
   LVM_IR_RETRY_RC=""
   LVM_IR_RETRY_OUTCOME=""
@@ -364,10 +396,7 @@ main() {
   done
 
   is_root_user || not_run_exit "runner must run as root on the disposable guest"
-  local os_id os_version
-  os_id="$(os_release_field ID "$(os_release_path)" || true)"
-  os_version="$(os_release_field VERSION_ID "$(os_release_path)" || true)"
-  [[ "$os_id" == ubuntu && "$os_version" == 24.04 ]] || not_run_exit "guest must be Ubuntu 24.04 (found ID=$os_id VERSION_ID=$os_version)"
+  check_os || not_run_exit "guest OS is not Ubuntu 24.04"
 
   local required_name
   for required_name in O3K_TEST_BUNDLE O3K_TEST_DEVICE O3K_TEST_DEVICE_ATTESTATION \
@@ -398,9 +427,11 @@ main() {
   [[ "$LVM_IR_BUNDLE" == /* && -d "$LVM_IR_BUNDLE" && ! -L "$LVM_IR_BUNDLE" ]] || {
     [[ -d "$LVM_IR_BUNDLE" ]] && fail_exit "O3K_TEST_BUNDLE must be a non-symlink directory" || not_run_exit "O3K_TEST_BUNDLE is not an existing directory"
   }
-  LVM_IR_CONFIG_DIR="${O3K_TEST_CONFIG_DIR:-/etc/o3k}"
-  LVM_IR_PREFIX="${O3K_TEST_INSTALL_PREFIX:-/usr/local}"
+  LVM_IR_CONFIG_DIR="$(runner_config_dir)"
+  LVM_IR_PREFIX="$(install_prefix)"
   LVM_IR_DEVICE="$O3K_TEST_DEVICE"
+  LVM_IR_VALIDATOR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/validate-lvm-interruption-evidence.py"
+  [[ -f "$LVM_IR_VALIDATOR" && ! -L "$LVM_IR_VALIDATOR" ]] || fail_exit "sibling validate-lvm-interruption-evidence.py is required"
 
   local ev="$O3K_INTERRUPTION_EVIDENCE_DIR"
   [[ "$ev" == /* && "$ev" != /etc && "$ev" != /etc/* && "$ev" != */../* && "$ev" != */.. && "$ev" != */ ]] ||
@@ -412,27 +443,65 @@ main() {
   LVM_IR_EVIDENCE_DIR="$ev"
 
   [[ -f "$LVM_IR_BUNDLE/packaging/install.sh" && ! -L "$LVM_IR_BUNDLE/packaging/install.sh" ]] || fail_exit "bundle packaging/install.sh missing or symlinked"
+  [[ -f "$LVM_IR_BUNDLE/packaging/get-o3k.sh" && ! -L "$LVM_IR_BUNDLE/packaging/get-o3k.sh" ]] || fail_exit "bundle packaging/get-o3k.sh missing or symlinked"
   [[ -f "$LVM_IR_BUNDLE/manifest.json" && ! -L "$LVM_IR_BUNDLE/manifest.json" ]] || fail_exit "bundle manifest.json missing or symlinked"
   [[ -f "$LVM_IR_BUNDLE/SHA256SUMS" && ! -L "$LVM_IR_BUNDLE/SHA256SUMS" ]] || fail_exit "bundle SHA256SUMS missing or symlinked"
   [[ -f "$LVM_IR_BUNDLE/packaging/verify-release-bundle.sh" ]] || fail_exit "bundle verifier missing"
   bash "$LVM_IR_BUNDLE/packaging/verify-release-bundle.sh" "$LVM_IR_BUNDLE" >/dev/null 2>&1 || fail_exit "full release bundle verification failed"
   bash "$LVM_IR_BUNDLE/packaging/verify-release-bundle.sh" "$LVM_IR_BUNDLE" --integrity-only >/dev/null 2>&1 || fail_exit "release bundle integrity verification failed"
-  [[ "$(sha256sum -- "$LVM_IR_BUNDLE/packaging/install.sh" | awk '{print $1}')" == "$O3K_EXPECTED_INSTALLER_SHA256" ]] || fail_exit "installer digest mismatch"
+
+  # O3K_EXPECTED_INSTALLER_SHA256 binds manifest.installer_sha256 (sha of the
+  # outer get-o3k.sh installer asset), cross-checked against bundle get-o3k.sh.
+  # bundle packaging/install.sh is separately hashed and covered by SHA256SUMS.
+  LVM_IR_BUNDLE_INSTALLER_SHA="$(sha256sum -- "$LVM_IR_BUNDLE/packaging/install.sh" | awk '{print $1}')"
+  local get_o3k_sha
+  get_o3k_sha="$(sha256sum -- "$LVM_IR_BUNDLE/packaging/get-o3k.sh" | awk '{print $1}')"
+  LVM_IR_RELEASE_ARTIFACT_IN_MANIFEST="$(python3 -B - \
+    "$LVM_IR_BUNDLE/manifest.json" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" \
+    "$O3K_EXPECTED_INSTALLER_SHA256" "$get_o3k_sha" "$O3K_RELEASE_ARTIFACT_SHA256" <<'PY'
+import json, sys
+def no_dup(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate manifest key: {k}")
+        d[k] = v
+    return d
+with open(sys.argv[1], encoding="utf-8") as f:
+    m = json.load(f, object_pairs_hook=no_dup)
+if not isinstance(m, dict):
+    raise SystemExit("bundle manifest is not a JSON object")
+if m.get("source_commit") != sys.argv[2]:
+    raise SystemExit("manifest source_commit does not match O3K_EA_SOURCE_SHA")
+if m.get("source_tree") != sys.argv[3]:
+    raise SystemExit("manifest source_tree does not match O3K_EA_TREE_SHA")
+if m.get("installer_sha256") != sys.argv[4] or sys.argv[4] != sys.argv[5]:
+    raise SystemExit("manifest installer_sha256 / get-o3k.sh digest mismatch")
+if "release_artifact_sha256" in m:
+    if m["release_artifact_sha256"] != sys.argv[6]:
+        raise SystemExit("manifest release_artifact_sha256 mismatch")
+    print("true")
+else:
+    print("false")
+PY
+)" || fail_exit "bundle manifest.json binding verification failed"
+  [[ "$LVM_IR_RELEASE_ARTIFACT_IN_MANIFEST" == true || "$LVM_IR_RELEASE_ARTIFACT_IN_MANIFEST" == false ]] || fail_exit "unexpected manifest binding output"
 
   LVM_IR_MANIFEST_SHA="$(sha256sum -- "$LVM_IR_BUNDLE/manifest.json" | awk '{print $1}')"
   LVM_IR_SUMS_SHA="$(sha256sum -- "$LVM_IR_BUNDLE/SHA256SUMS" | awk '{print $1}')"
 
-  local script_root candidate_repo="${O3K_EA_CANDIDATE_REPO:-}" checkout_root=""
-  script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  if [[ -z "$candidate_repo" ]] && git -C "$script_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    candidate_repo="$script_root"
-  fi
+  local candidate_repo="${O3K_EA_CANDIDATE_REPO:-}" checkout_root=""
   if [[ -n "$candidate_repo" ]]; then
+    [[ "${O3K_EA_BIND_FROM_MANIFEST:-0}" != 1 ]] || fail_exit "O3K_EA_CANDIDATE_REPO and O3K_EA_BIND_FROM_MANIFEST=1 are mutually exclusive"
     checkout_root="$(git -C "$candidate_repo" rev-parse --show-toplevel 2>/dev/null)" || fail_exit "candidate repository is not a git checkout"
     local head_sha tree_sha
     head_sha="$(git -C "$checkout_root" rev-parse HEAD 2>/dev/null)" || fail_exit "cannot resolve candidate HEAD"
     tree_sha="$(git -C "$checkout_root" rev-parse 'HEAD^{tree}' 2>/dev/null)" || fail_exit "cannot resolve candidate tree"
     [[ "$head_sha" == "$O3K_EA_SOURCE_SHA" && "$tree_sha" == "$O3K_EA_TREE_SHA" ]] || fail_exit "candidate checkout HEAD/tree does not match source/tree pins"
+    LVM_IR_SOURCE_BINDING_MODE="git-checkout-and-bundle-manifest"
+  else
+    [[ "${O3K_EA_BIND_FROM_MANIFEST:-0}" == 1 ]] || fail_exit "set O3K_EA_CANDIDATE_REPO or explicitly opt into bundle-only binding with O3K_EA_BIND_FROM_MANIFEST=1"
+    LVM_IR_SOURCE_BINDING_MODE="bundle-manifest"
   fi
 
   [[ "$LVM_IR_DEVICE" == /dev/* && "$LVM_IR_DEVICE" != */..* ]] || fail_exit "O3K_TEST_DEVICE must be a /dev path without .."
@@ -493,12 +562,6 @@ print(sum(1 for r in (d.get("report") or [{}])[0].get("vg", []) if r.get("vg_nam
   LVM_IR_CANARY_LV_PATH="$(canary_lv_device_path)"
   canary_write_pattern "$LVM_IR_CANARY_LV_PATH" || fail_exit "cannot write deterministic canary pattern"
   LVM_IR_CANARY_SHA_BEFORE="$(canary_read_sha "$LVM_IR_CANARY_LV_PATH")" || fail_exit "cannot hash canary bytes before run"
-
-  LVM_IR_SENTINEL="$LVM_IR_CANARY_DIR/foreign-metadata.sentinel"
-  printf 'foreign-metadata-canary-v1\n' >"$LVM_IR_SENTINEL"
-  chmod 0644 "$LVM_IR_SENTINEL"
-  local sentinel_sha
-  sentinel_sha="$(sha256sum -- "$LVM_IR_SENTINEL" | awk '{print $1}')"
 
   snapshot_lvm lvm-before || fail_exit "before LVM snapshot failed"
   local canary_ids
@@ -563,12 +626,11 @@ print(sum(1 for r in (d.get("report") or [{}])[0].get("vg", []) if r.get("vg_nam
   o3k_after_hash="$(lvm_set_hash "$ev/lvm-after-retry-pvs.json" "$ev/lvm-after-retry-vgs.json" "$ev/lvm-after-retry-lvs.json" owned "$LVM_IR_VG" "$LVM_IR_CANONICAL_DEVICE")"
   local canary_ids_after
   canary_ids_after="$(extract_canary_uuids "$ev/lvm-after-retry-pvs.json" "$ev/lvm-after-retry-vgs.json" "$ev/lvm-after-retry-lvs.json")" || fail_exit "canary LVM UUIDs missing after retry"
-  [[ "$canary_ids_after" == "$LVM_IR_CANARY_VG_UUID $LVM_IR_CANARY_PV_UUID $LVM_IR_CANARY_LV_UUID" ]] || fail_exit "canary LVM UUIDs changed" || fail_exit "canary LVM UUIDs changed"
+  [[ "$canary_ids_after" == "$LVM_IR_CANARY_VG_UUID $LVM_IR_CANARY_PV_UUID $LVM_IR_CANARY_LV_UUID" ]] || fail_exit "canary LVM UUIDs changed"
   [[ "$canary_sha_after_retry" == "$LVM_IR_CANARY_SHA_BEFORE" ]] || fail_exit "canary LV bytes changed after retry"
   LVM_IR_CANARY_UNCHANGED=true
   [[ "$foreign_after_hash" == "$foreign_before_hash" ]] || { LVM_IR_FOREIGN_UNCHANGED=false; fail_exit "foreign LVM object set changed"; }
   LVM_IR_FOREIGN_UNCHANGED=true
-  [[ "$(sha256sum -- "$LVM_IR_SENTINEL" | awk '{print $1}')" == "$sentinel_sha" ]] || fail_exit "foreign metadata sentinel changed"
 
   local marker_after_retry=false
   completion_marker_present && marker_after_retry=true
@@ -589,12 +651,8 @@ print(sum(1 for r in (d.get("report") or [{}])[0].get("vg", []) if r.get("vg_nam
 
   write_pass_evidence || fail_exit "cannot write evidence.json"
   write_status_summary "PASS"
-  local validator
-  validator="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/validate-lvm-interruption-evidence.py"
-  if [[ -f "$validator" ]]; then
-    python3 -B "$validator" "$ev/evidence.json" >/dev/null || fail_exit "self-validation of PASS evidence failed"
-  fi
   write_sha256_manifest || fail_exit "cannot write SHA256SUMS manifest"
+  python3 -B "$LVM_IR_VALIDATOR" "$ev/evidence.json" >/dev/null || fail_exit "on-disk PASS evidence validation failed"
   echo "PASS: LVM interruption phase=$LVM_IR_PHASE outcome=$LVM_IR_RETRY_OUTCOME evidence=$ev"
   return 0
 }

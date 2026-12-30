@@ -970,3 +970,141 @@ print("storage publication staging races: PASS")
 PY
 
 echo 'Read-only LVM pre-admission fixtures: PASS'
+
+(
+  # Regression for #1436 review: pre-storage installation identity plus a
+  # durable interrupted storage transaction, with storage/ownership.key not yet
+  # published, must admit interrupted resume read-only and fail closed on
+  # genuinely partial or foreign storage ownership state. No LVM is invoked.
+  sia_root="$temporary/storage-interrupted-admission"
+  sia_attempt_for() {
+    local txfile="$1" txd="$2" tid="$3" op="$4" target="$5" next="$6" rk="$7" rv="$8" aid
+    aid="$(o3k_storage_attempt_begin "$txd" "$tid" "$op" "$target" "$next")"
+    o3k_storage_attempt_record "$txd" "$aid" "$tid" "$next" "$rk" "$rv"
+    o3k_update_storage_transaction "$txfile" "$next" "$aid" "$rk" "$rv"
+  }
+  sia_setup() { # dir phase
+    local d="$1" phase="$2"
+    local tdir="$d/storage/.transaction" txfile="$d/storage/.transaction/o3k-storage-transaction" aid
+    rm -rf -- "$d"
+    mkdir -p "$tdir"
+    chmod 0755 "$d" "$d/storage"
+    chmod 0700 "$tdir"
+    python3 "$ROOT/tests/ea_fixture.py" write-identity "$d" "$INSTALL_ID" "$SITE_ID" "$ARTIFACT"
+    txfile="$d/storage/.transaction/o3k-storage-transaction"
+    o3k_write_storage_transaction "$txfile" "$ARTIFACT" "$INSTALL_ID" "$TXID" \
+      "$DEVICE" "$DEVICE_IDENTITY" vg-test pool "$SITE_ID" "$DEV_T" "$SYSFS"
+    local phases=(pv-created vg-created pool-created owned)
+    for p in "${phases[@]}"; do
+      [[ "$phase" == "disk-selected" ]] && break
+      case "$p" in
+        pv-created) sia_attempt_for "$txfile" "$tdir" "$TXID" pvcreate "$DEVICE" pv-created pv_uuid "$PV_UUID" ;;
+        vg-created) sia_attempt_for "$txfile" "$tdir" "$TXID" vgcreate vg-test vg-created vg_uuid "$VG_UUID" ;;
+        pool-created) sia_attempt_for "$txfile" "$tdir" "$TXID" lvcreate vg-test/pool pool-created pool_uuid "$POOL_UUID" ;;
+        owned)
+          aid="$(o3k_storage_attempt_begin "$tdir" "$TXID" scope-handoff vg-test/pool owned)"
+          o3k_storage_attempt_record "$tdir" "$aid" "$TXID" owned observed "sole-pv=$DEVICE sole-thin-pool=vg-test/pool"
+          o3k_update_storage_transaction "$txfile" owned "$aid"
+          ;;
+      esac
+      [[ "$phase" == "$p" ]] && break
+    done
+  }
+  sia_env_file() {
+    local d="$1"
+    mkdir -p "$d/storage"
+    cat >"$d/storage/o3k-storage.env" <<EOFENV
+O3K_STORAGE_VOLUME_GROUP=vg-test
+O3K_STORAGE_THIN_POOL=pool
+O3K_STORAGE_NAMESPACE=o3k
+O3K_STORAGE_OWNERSHIP_KEY_FILE=$d/storage/ownership.key
+O3K_STORAGE_INSTALLATION_ID_FILE=$d/installation-identity.json
+EOFENV
+  }
+  for sia_phase in disk-selected pv-created vg-created pool-created owned; do
+    sia_case="$sia_root/$sia_phase"
+    sia_setup "$sia_case" "$sia_phase"
+    [[ ! -e "$sia_case/storage/ownership.key" ]] || { echo "unexpected ownership key in fixture" >&2; exit 1; }
+    o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k || {
+      echo "interrupted storage admission rejected valid post-fault state at phase=$sia_phase" >&2
+      exit 1
+    }
+  done
+
+  # ownership.key without installation identity -> partial and refused.
+  sia_case="$sia_root/neg-key-without-identity"
+  sia_setup "$sia_case" pool-created
+  printf '%064d' 0 | tr '0' a >"$sia_case/storage/ownership.key"
+  chmod 0600 "$sia_case/storage/ownership.key"
+  rm -f "$sia_case/installation-identity.json" "$sia_case/installation-local.key"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'ownership key without installation identity was admitted' >&2; exit 1
+  fi
+
+  # Valid ownership.key paired with installation identity but WITHOUT env or
+  # projection is a legitimate post-ownership-key interruption and must admit.
+  sia_case="$sia_root/pos-key-with-identity-no-env"
+  sia_setup "$sia_case" pool-created
+  printf '%064d' 0 | tr '0' b >"$sia_case/storage/ownership.key"
+  chmod 0600 "$sia_case/storage/ownership.key"
+  o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k
+
+  # env without ownership.key -> partial storage env state refused.
+  sia_case="$sia_root/neg-env-without-key"
+  sia_setup "$sia_case" pool-created
+  sia_env_file "$sia_case"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'storage env without ownership.key was admitted' >&2; exit 1
+  fi
+
+  # Symlinked ownership.key -> refused even when symlink target is valid.
+  sia_case="$sia_root/neg-symlink-key"
+  sia_setup "$sia_case" pool-created
+  target_key="$sia_root/real-key-target"
+  printf '%064d' 0 | tr '0' c >"$target_key"
+  chmod 0600 "$target_key"
+  ln -s "$target_key" "$sia_case/storage/ownership.key"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'symlinked ownership.key was admitted' >&2; exit 1
+  fi
+
+  # Partial installation identity pair (identity without local trust key).
+  sia_case="$sia_root/neg-identity-without-local-key"
+  sia_setup "$sia_case" pool-created
+  rm -f "$sia_case/installation-local.key"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'identity without installation-local.key was admitted' >&2; exit 1
+  fi
+
+  # ownership.key with unsafe mode (0644) fails key posture inside scope-digest.
+  sia_case="$sia_root/neg-key-wrong-mode"
+  sia_setup "$sia_case" pool-created
+  printf '%064d' 0 | tr '0' d >"$sia_case/storage/ownership.key"
+  chmod 0644 "$sia_case/storage/ownership.key"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'group/world-readable ownership.key was admitted' >&2; exit 1
+  fi
+
+  # Forged projection without ownership.key refuses via projection validation.
+  sia_case="$sia_root/neg-projection-without-key"
+  sia_setup "$sia_case" owned
+  printf '{"forged":true}\n' >"$sia_case/storage/o3k-storage-scope-v1.json"
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'unbacked scope projection was admitted' >&2; exit 1
+  fi
+
+  # Tampered installation identity signature refuses even without ownership.key.
+  sia_case="$sia_root/neg-tampered-identity"
+  sia_setup "$sia_case" pool-created
+  python3 - "$sia_case/installation-identity.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["payload"]["installation_id"] = "22222222-2222-4222-8222-222222222222"
+open(p, "w").write(json.dumps(d))
+PY
+  if o3k_check_storage_admission interrupted "$sia_case" vg-test pool o3k 2>/dev/null; then
+    echo 'tampered installation identity was admitted' >&2; exit 1
+  fi
+  echo "interrupted storage pre-key admission regression: PASS"
+)

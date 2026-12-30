@@ -438,11 +438,21 @@ LVM or guest recovery. Passing a fault seam via process `exit 97` also does not
 prove power-loss/reboot recovery (`reboot_recovery_proven=false` and
 `cross_host_evidence="NOT_RUN"` are explicit in every evidence record).
 
-Execution rule: **one phase per FRESH disposable Ubuntu 24.04 guest.** Never run
-two phases sequentially in the same guest; allocate a new guest (and new blank
-`O3K_TEST_DEVICE`) for each row below, retrieve its evidence directory, and
-destroy the whole guest (which also discards the loop canary VG left attached on
-the disposable guest):
+**Safety boundary: run ONLY on a dedicated disposable guest.** Never run this
+runner on a host or VM carrying data you care about. It never wipes O3K storage
+or uninstalls O3K after PASS/FAIL: O3K LVM state and the loop canary are left in
+place for diagnosis and the **entire guest is destroyed by the host driver**
+after evidence retrieval. Its EXIT trap deletes **only** its own private raw-log
+scratch directory (`/var/tmp/o3k-lvm-scratch.*`); it never detaches loops
+(`losetup -d`), never touches block devices, and never removes LVM metadata.
+The canary loop backing directory `/var/tmp/o3k-lvm-canary.*` (mode `0700`),
+its `canary.img` file, and the attached loop device remain intentionally
+allocated until guest destruction — do not try to clean them mid-guest and do
+not reuse that guest for another phase.
+
+Execution rule: **one phase per FRESH disposable Ubuntu 24.04 guest.** Allocate a
+new guest (and new blank `O3K_TEST_DEVICE` data disk) for each row below,
+retrieve its evidence directory, and destroy the whole guest:
 
 | Fresh guest index | `O3K_TEST_FAULT_PHASE` |
 | --- | --- |
@@ -452,19 +462,84 @@ the disposable guest):
 | 4 | `pool-created` |
 | 5 | `owned` |
 
-Guest preparation before invoking the runner (mirrors
-`tests/ea-qualification/dev-package-guest-install.sh`: preflight before creating
-the PostgreSQL cluster, packages and services installed, libvirt preflight, and
-TLS bootstrap so `install.sh` passes its `/etc/o3k/tls` gate and reaches the
-storage fault seam on the dedicated blank data disk):
+Nested KVM and staging prerequisites:
+- **Nested `/dev/kvm` inside the guest is mandatory**: `packaging/ea-preflight.sh`
+  fails unless `/dev/kvm` exists and is readable/writable inside the guest
+  (`packaging/ea-preflight.sh:63`). The hypervisor host needs `/dev/kvm` with
+  nested virtualization enabled and the guest's CPU definition must expose
+  `vmx` (Intel) or `svm` (AMD). `tests/ea-qualification/ea-testlab.sh` provisions
+  nested-KVM guests and explicitly verifies in-guest `/dev/kvm` character device
+  plus `virsh` readiness (lines 437 and 617–625; see
+  `tests/ea-qualification/README.md` on the nested-KVM substrate). Provision the
+  guest with a dedicated extra blank data disk (e.g. `/dev/vdb`), separate from
+  its root disk and from any foreign fixture disk.
+- **Release bundles do NOT contain `tests/`** (`packaging/make-release.sh` copies
+  `packaging/` files and `bin/` binaries only). Stage BOTH
+  `tests/ea-installer-lvm-interruption-guest.sh` and its sibling
+  `tests/validate-lvm-interruption-evidence.py` into the **same** private guest
+  directory `/root/lvm-ir-runner/` — the runner requires the sibling validator
+  beside itself and refuses PASS without it.
+
+Host staging block (run on the campaign host from the clean candidate checkout;
+`scp`/`ssh` options mirror `ea-testlab.sh` `ssh_guest` lines 408–411 with pinned
+`known_hosts` and `HostKeyAlias`; substitute real values for the marked
+placeholders before running):
 
 ```bash
 set -Eeuo pipefail
-# Inside the fresh guest checkout/bundle directory ($bundle = extracted bundle dir):
-bundle="$O3K_TEST_BUNDLE"
-bash "$bundle/packaging/ea-preflight.sh"
+# Replace these placeholders with the real candidate, bundle, and guest values:
+bundle_host=/path/to/extracted/release-bundle
+archive_host=/path/to/candidate-bundle.tar.gz
+domain=o3k-lvm-ir-phase1.example.internal
+ip=192.0.2.10
+SSH_KEY=/path/to/campaign-ed25519
+KNOWN_HOSTS=/path/to/pinned-known-hosts
+eauser=eaoperator
+
+export O3K_EA_SOURCE_SHA="$(git rev-parse HEAD)"
+export O3K_EA_TREE_SHA="$(git rev-parse 'HEAD^{tree}')"
+export O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum "$archive_host" | awk '{print $1}')"
+# O3K_EXPECTED_INSTALLER_SHA256 is manifest.installer_sha256: sha256 of the outer
+# installer asset (packaging/get-o3k.sh), NOT bundle packaging/install.sh.
+export O3K_EXPECTED_INSTALLER_SHA256="$(sha256sum "$bundle_host/packaging/get-o3k.sh" | awk '{print $1}')"
+python3 - "$bundle_host/manifest.json" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EXPECTED_INSTALLER_SHA256" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m["source_commit"] == sys.argv[2] and m["source_tree"] == sys.argv[3]
+assert m["installer_sha256"] == sys.argv[4]
+PY
+
+ssh_opts=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -o HostKeyAlias="$domain")
+# Stage the extracted release bundle separately (e.g. verified tar over ssh) so
+# it exists inside the guest at /root/release-bundle; record its guest path below.
+ssh "${ssh_opts[@]}" "$eauser@$ip" 'sudo install -d -m 0700 /root/lvm-ir-runner'
+scp "${ssh_opts[@]}" tests/ea-installer-lvm-interruption-guest.sh \
+  tests/validate-lvm-interruption-evidence.py "$eauser@$ip:/tmp/"
+ssh "${ssh_opts[@]}" "$eauser@$ip" \
+  'sudo install -m 0755 /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py /root/lvm-ir-runner/ && rm -f /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py'
+printf 'Export these on the guest root shell (or pass over ssh):\nO3K_EA_SOURCE_SHA=%s\nO3K_EA_TREE_SHA=%s\nO3K_RELEASE_ARTIFACT_SHA256=%s\nO3K_EXPECTED_INSTALLER_SHA256=%s\n' \
+  "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_RELEASE_ARTIFACT_SHA256" "$O3K_EXPECTED_INSTALLER_SHA256"
+```
+
+Guest preparation block (run as **root** on each fresh guest, AFTER the bundle
+is unpacked at the path below and BEFORE the runner; mirrors
+`tests/ea-qualification/dev-package-guest-install.sh`: `ea-preflight.sh` runs
+before `apt-get install postgresql-16` creates a cluster, then packages and
+services, libvirt preflight, and TLS bootstrap so `install.sh` passes its
+`/etc/o3k/tls` gate and reaches the storage fault seam):
+
+```bash
+set -Eeuo pipefail
+bundle=/root/release-bundle                 # extracted bundle directory on the guest
+export O3K_TEST_BUNDLE="$bundle"           # set BEFORE any reference to it
+export DEBIAN_FRONTEND=noninteractive
+[[ -d "$O3K_TEST_BUNDLE" && ! -L "$O3K_TEST_BUNDLE" ]]
+[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || { echo "nested /dev/kvm unavailable in guest" >&2; exit 1; }
+bash "$O3K_TEST_BUNDLE/packaging/ea-preflight.sh"
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y \
+apt-get install -y \
   ca-certificates curl openssl openssh-client binutils coreutils time \
   libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base \
   polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
@@ -474,18 +549,23 @@ bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls \
   --server-name o3k-control-plane --agent-id compute-agent
 ```
 
-Run this **once on one fresh guest** (substitute the phase for that guest's row;
-do not reuse the guest or evidence path for another phase):
+Guest invocation block (run as **root** ONCE on one fresh guest per phase;
+default shown is bundle-only `bundle-manifest` binding, which works without any
+git checkout or `.git` on the guest — `manifest.json` is always verified):
 
 ```bash
 set -Eeuo pipefail
 umask 077
-cd /path/to/clean/candidate-checkout   # checkout containing the runner at candidate HEAD
-bundle=/path/to/extracted/release-bundle
-device=/dev/vdb                         # dedicated blank raw disk, never a root/loop device
+runner_dir=/root/lvm-ir-runner
+bundle=/root/release-bundle
+device=/dev/vdb                              # dedicated blank raw disk, never root/loop
+phase=disk-selected                          # exactly one of the 5 phases for THIS guest
+artifact_archive=/path/to/candidate-bundle.tar.gz   # original signed candidate archive if copied to guest
+
+[[ -d "$runner_dir" && ! -L "$runner_dir" ]]
 canonical_device="$(readlink -f -- "$device")"
 stable_id="$(udevadm info --query=property --name "$canonical_device" | awk -F= '/^(ID_SERIAL|ID_WWN)=/{print $2; exit}')"
-attestation="$PWD/device-attestation.txt"
+attestation=/root/lvm-ir-attestation.txt
 printf 'authorized_disposable=true\ncanonical_device=%s\nstable_id=%s\n' \
   "$canonical_device" "$stable_id" > "$attestation"
 chmod 0600 "$attestation"
@@ -493,35 +573,90 @@ chmod 0600 "$attestation"
 export O3K_TEST_BUNDLE="$bundle"
 export O3K_TEST_DEVICE="$canonical_device"
 export O3K_TEST_DEVICE_ATTESTATION="$attestation"
-export O3K_TEST_FAULT_PHASE=disk-selected   # exactly one of the 5 phases for THIS fresh guest
-export O3K_EA_SOURCE_SHA="$(git rev-parse HEAD)"
-export O3K_EA_TREE_SHA="$(git rev-parse 'HEAD^{tree}')"
-# Artifact digest is the authenticated archive SHA-256 (same value as signed statement archive_sha256):
-export O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum /path/to/candidate-bundle.tar.gz | awk '{print $1}')"
-# Installer digest is sha256 of packaging/install.sh inside the bundle (also statement.installer_sha256):
-export O3K_EXPECTED_INSTALLER_SHA256="$(sha256sum "$bundle/packaging/install.sh" | awk '{print $1}')"
-export O3K_INTERRUPTION_EVIDENCE_DIR="/var/tmp/o3k-lvm-interruption-$(date +%s%N)"  # fresh unused, outside /etc
+export O3K_TEST_FAULT_PHASE="$phase"
+# Source/tree pins: use the values exported from the clean host checkout above
+# (re-derived here from the authenticated bundle manifest only for convenience;
+# confirm they match the host-printed pins before running).
+export O3K_EA_SOURCE_SHA="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$bundle/manifest.json")"
+export O3K_EA_TREE_SHA="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_tree"])' "$bundle/manifest.json")"
+# Artifact digest is the authenticated archive SHA-256 (matches manifest.release_artifact_sha256 when present):
+if [[ -f "$artifact_archive" ]]; then
+  export O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum "$artifact_archive" | awk '{print $1}')"
+else
+  export O3K_RELEASE_ARTIFACT_SHA256="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_artifact_sha256"])' "$bundle/manifest.json")"
+fi
+export O3K_EXPECTED_INSTALLER_SHA256="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["installer_sha256"])' "$bundle/manifest.json")"
+export O3K_INTERRUPTION_EVIDENCE_DIR="/var/tmp/o3k-lvm-interruption-$phase-$(date +%s%N)"  # fresh unused, outside /etc
 export O3K_LVM_VOLUME_GROUP=o3kvg                 # dedicated VG, distinct from canary VG and pool name
 export O3K_LVM_THIN_POOL=o3kpool                  # strict charset ^[A-Za-z0-9][A-Za-z0-9_.+-]*$
-# Runner verifies checkout HEAD / HEAD^{tree} against source/tree pins (or set O3K_EA_CANDIDATE_REPO):
-export O3K_EA_CANDIDATE_REPO="$PWD"
+
+# Default bundle-only binding mode (no git checkout staged on guest):
+export O3K_EA_BIND_FROM_MANIFEST=1
+unset O3K_EA_CANDIDATE_REPO
 
 rc=0
-bash tests/ea-installer-lvm-interruption-guest.sh > "$PWD/lvm-interruption-console.log" 2>&1 || rc=$?
+bash "$runner_dir/ea-installer-lvm-interruption-guest.sh" > /root/lvm-interruption-console.log 2>&1 || rc=$?
+if (( rc == 0 )); then
+  python3 -B "$runner_dir/validate-lvm-interruption-evidence.py" "$O3K_INTERRUPTION_EVIDENCE_DIR/evidence.json"
+fi
 # 0 => verified PASS; 77 => NOT_RUN (never a PASS); 2 => FAIL (snapshots/status retained).
-python3 -B tests/validate-lvm-interruption-evidence.py "$O3K_INTERRUPTION_EVIDENCE_DIR/evidence.json"
+printf 'runner_rc=%s\n' "$rc"
 ```
 
-Candidate verification mode: if `O3K_EA_CANDIDATE_REPO` is set, or unset and the
-checkout containing the runner script is inside a git work tree, the runner
-requires `git rev-parse HEAD` and `git rev-parse 'HEAD^{tree}'` to equal
-`O3K_EA_SOURCE_SHA` / `O3K_EA_TREE_SHA` (mismatch exits 2 before LVM mutation).
-It also verifies the bundle with `verify-release-bundle.sh` in both full and
-`--integrity-only` modes and checks `packaging/install.sh` against
-`O3K_EXPECTED_INSTALLER_SHA256` before touching LVM, `/etc/o3k` state, or the
-installer.
+Alternative checkout binding mode (use instead of `O3K_EA_BIND_FROM_MANIFEST=1`
+only when a real git checkout is staged on the guest): `git archive` output has
+no `.git` and is NOT sufficient. Either clone the repository on the guest at the
+exact candidate and keep BOTH runner and validator from that checkout's `tests/`
+directory, or set `O3K_EA_CANDIDATE_REPO` to the checkout:
 
-Retry outcomes and code-verified semantics: in `ea-storage-admission.sh`,
+```bash
+set -Eeuo pipefail
+repo_url=https://github.com/o3kio/o3k.git     # or local host mirror URL reachable from guest
+O3K_EA_SOURCE_SHA="$O3K_EA_SOURCE_SHA"        # already exported from host pins above
+O3K_EA_TREE_SHA="$O3K_EA_TREE_SHA"
+git clone --no-checkout "$repo_url" /root/candidate-checkout
+git -C /root/candidate-checkout checkout --detach "$O3K_EA_SOURCE_SHA"
+[[ "$(git -C /root/candidate-checkout rev-parse HEAD)" == "$O3K_EA_SOURCE_SHA" ]]
+[[ "$(git -C /root/candidate-checkout rev-parse 'HEAD^{tree}')" == "$O3K_EA_TREE_SHA" ]]
+[[ -z "$(git -C /root/candidate-checkout status --porcelain)" ]]
+export O3K_EA_CANDIDATE_REPO=/root/candidate-checkout
+unset O3K_EA_BIND_FROM_MANIFEST
+# In checkout mode either run /root/candidate-checkout/tests/ea-installer-lvm-interruption-guest.sh
+# (its sibling validator in that checkout's tests/ dir is found automatically),
+# or keep running /root/lvm-ir-runner/ea-installer-lvm-interruption-guest.sh (also fine:
+# runner only verifies O3K_EA_CANDIDATE_REPO's git HEAD/tree and its own sibling validator).
+```
+
+Source binding and manifest verification (before any LVM or `/etc` mutation):
+- `manifest.json` (regular non-symlink) is ALWAYS verified with duplicate-key
+  rejection: `source_commit == O3K_EA_SOURCE_SHA`,
+  `source_tree == O3K_EA_TREE_SHA`, and `installer_sha256 ==
+  O3K_EXPECTED_INSTALLER_SHA256`, plus
+  `sha256(packaging/get-o3k.sh) == manifest.installer_sha256`. When
+  `release_artifact_sha256` is present in `manifest.json` it must equal
+  `O3K_RELEASE_ARTIFACT_SHA256`; evidence records
+  `release_artifact_sha256_in_manifest: true/false` accordingly. Bundle
+  `packaging/install.sh` remains covered by bundle `SHA256SUMS` (verified in
+  both full and `--integrity-only` modes) and its digest is recorded separately
+  as `candidate.bundle_installer_script_sha256`.
+- Source binding NEVER silently skips git checks: if `O3K_EA_CANDIDATE_REPO` is
+  set (and `O3K_EA_BIND_FROM_MANIFEST` is not `1`), the runner requires
+  `git rev-parse HEAD` and `git rev-parse 'HEAD^{tree}'` in that repo to equal
+  the source/tree pins and records `source_binding_mode:
+  "git-checkout-and-bundle-manifest"`. Otherwise it requires explicit
+  `O3K_EA_BIND_FROM_MANIFEST=1` (and unset `O3K_EA_CANDIDATE_REPO`), records
+  `source_binding_mode: "bundle-manifest"`, and fails with exit 2 otherwise.
+  The runner reads **no** `O3K_TEST_OS_RELEASE` / config-dir / prefix env test
+  overrides; its OS check reads real `/etc/os-release` on a production run.
+
+Retry outcomes and code-verified semantics: installation identity
+(`installation-identity.json` and its Ed25519 trust anchor
+`installation-local.key`) is provisioned BEFORE the storage transaction, while
+`storage/ownership.key` is published after storage creation; interrupted
+admission therefore validates installation identity/local-key pairing and
+signature whenever identity is present without requiring `ownership.key`, and
+requires `ownership.key` only to pair with (and scope-digest against) that
+verified identity. In `ea-storage-admission.sh`,
 `o3k_storage_transaction_execute` resumes from the recorded transaction `phase`
 for all five phases (`disk-selected` re-checks blankness before PV creation,
 `pv-created` proceeds to VG creation, `vg-created` to pool creation,
@@ -538,46 +673,62 @@ everything else with exit 2:
   `transaction_id`/`installation_id`;
 - `clean_rebuild_required`: `retry.status=2` **and** clean-rebuild message in
   the redacted logs **and** byte-identical transaction record hash plus
-  unchanged O3K VG/PV/LV object set before vs after refusal (refusal never
-  mutates LVM or rewrites the transaction record).
-Both outcomes additionally require canary LV first-1-MiB SHA-256 unchanged
-after fault and after retry, canary PV/VG/LV UUIDs unchanged, all non-O3K
-(foreign) VG/LV/PV sets identical to the pre-fault baseline, and the foreign
-metadata sentinel hash unchanged. Evidence never deletes O3K storage or edits
-transaction records to force convergence.
+  unchanged O3K VG/PV/LV object set (including sizes and attrs) before vs after
+  refusal (refusal never mutates LVM or rewrites the transaction record).
+
+Both outcomes prove foreign state through the loop-backed canary PV/VG/LV and
+full-LV bytes: canary LV **full 16 MiB** SHA-256 (not a prefix) unchanged after
+fault and after retry, canary PV/VG/LV UUIDs unchanged, and all non-O3K
+(foreign) PV/VG/LV tuples `(pv_name,vg_name,pv_uuid,pv_size)`,
+`(vg_name,vg_uuid,vg_size,vg_attr)`, `(lv_name,vg_name,lv_uuid,lv_attr,lv_size)`
+identical to the pre-fault baseline. No separate "foreign metadata sentinel
+file" is claimed; LVM metadata and full-LV byte hashes are the canary proof.
+Evidence never deletes O3K storage or edits transaction records to force
+convergence.
 
 Evidence layout in `$O3K_INTERRUPTION_EVIDENCE_DIR` (directory `0700`, files
 `0600`):
-- `evidence.json` (atomic write via fsync + rename; validated on PASS by
-  `tests/validate-lvm-interruption-evidence.py`, which exits `0` for valid PASS
-  and `2` for invalid/tampered input, and also supports `--self-test`):
+- `evidence.json` (atomic write via fsync + rename; validated on PASS by the
+  sibling validator's CLI in on-disk mode — exits `0` only for valid PASS and
+  `2` for invalid/tampered input; `--self-test` is also available):
   - top-level exact keys: `artifact_type`
     (`"o3k-lvm-interruption-evidence-v1"`), `schema_version` (`1`), `candidate`,
     `fault`, `retry`, `storage`, `transaction`, `canary`,
     `foreign_lvm_unchanged` (`true`), `result` (`"PASS"`),
     `single_host_phase_evidence` (`true`), `reboot_recovery_proven` (`false`),
     `cross_host_evidence` (`"NOT_RUN"`);
-  - `candidate`: `source_sha`, `tree_sha`, `artifact_sha256`, `installer_sha256`,
-    `bundle_manifest_sha256`, `bundle_sha256sums_sha256`;
+  - `candidate`: `source_sha`, `tree_sha`, `artifact_sha256`, `installer_sha256`
+    (equals `manifest.installer_sha256` / `get-o3k.sh` digest),
+    `bundle_installer_script_sha256` (bundle `packaging/install.sh` digest),
+    `bundle_manifest_sha256`, `bundle_sha256sums_sha256`, `source_binding_mode`
+    (`"bundle-manifest"` or `"git-checkout-and-bundle-manifest"`),
+    `release_artifact_sha256_in_manifest` (bool);
   - `fault`: `phase`, `first_status` (`97`), `fault_reached` (`true`), `log_sha256`;
   - `retry`: `status` (`0` for `resumed`, `2` for `clean_rebuild_required`),
-    `outcome`, `log_sha256` (digest over combined redacted stdout+stderr logs);
+    `outcome`, `log_sha256` (digest over `stdout + "\n--stderr--\n" + stderr`
+    of the redacted logs, cross-checked on disk by the validator);
   - `storage`: `device` (canonical path), `stable_id_sha256` (SHA-256 of
     `ID_SERIAL`/`ID_WWN` — raw hardware serial is not stored in evidence JSON);
   - `transaction`: `transaction_id`, `installation_id`, `phase_before_retry`,
     `phase_after_retry`, `record_sha256_before_retry`;
   - `canary`: `vg`, `lv`, `pv_uuid`, `vg_uuid`, `lv_uuid`,
-    `byte_sha256_before`, `byte_sha256_after`, `unchanged` (`true`).
+    `byte_sha256_before`, `byte_sha256_after` (full 16 MiB), `unchanged` (`true`).
 - `status`: shell-friendly `key=value` lines (`result=PASS`, `status=PASS`,
   `fault_phase=`, `first_status=97`, `retry_status=`, `retry_outcome=`, etc.).
 - `lvm-before-{pvs,vgs,lvs}.json`, `lvm-after-fault-{pvs,vgs,lvs}.json`,
-  `lvm-after-retry-{pvs,vgs,lvs}.json`: read-only JSON reports.
+  `lvm-after-retry-{pvs,vgs,lvs}.json`: read-only JSON reports (requested
+  columns include `pv_size`, `vg_size`/`vg_attr`, `lv_attr`/`lv_size`).
 - `fault.stdout.log`, `fault.stderr.log`, `retry.stdout.log`, `retry.stderr.log`:
-  redacted logs (`password=`, `token=`, `secret=` values replaced by
-  `<redacted>`); raw unredacted captures live in a private `0700` scratch dir
-  and are deleted immediately after redaction.
+  redacted logs (`password=`, `token=`, `secret=` and prefixed names such as
+  `O3K_TOKEN=` / `O3K_PASSWORD=` values replaced by `<redacted>`); raw
+  unredacted captures live in a private `0700` scratch dir and are deleted
+  immediately after redaction.
 - `SHA256SUMS`: covers every regular file in the evidence directory except
-  `SHA256SUMS` itself.
+  `SHA256SUMS` itself. Validator CLI re-checks in pure Python that `SHA256SUMS`
+  matches every listed file byte digest and lists exactly the directory's files
+  (no unlisted extras), and that `fault.log_sha256` / `retry.log_sha256` match
+  the redacted log files on disk. Running the runner without its sibling
+  validator fails with exit 2 before LVM mutation.
 
 ### 4.3 Corrupt / ambiguous / mismatched state refusal scenarios (guest)
 
