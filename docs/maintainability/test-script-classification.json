@@ -375,6 +375,10 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "scripts/validate_iac_candidate_witness.py",
+      "basis": "referenced-by:tests/ea-qualification/test-candidate-iac-witness.sh"
+    },
+    {
       "path": "scripts/validate_p13_5b_evidence.py",
       "basis": "referenced-by:tests/p13_5b_refresh_import.sh"
     },
@@ -397,6 +401,10 @@
     {
       "path": "scripts/validate_p13_6a_contract.py",
       "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p13_7_evidence.py",
+      "basis": "referenced-by:tests/ea-qualification/test-candidate-iac-witness.sh"
     },
     {
       "path": "scripts/validate_p15_7_evidence.py",
@@ -515,11 +523,19 @@
       "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
     },
     {
+      "path": "tests/ea-qualification/run-candidate-iac-witness.sh",
+      "basis": "referenced-by:tests/ea-qualification/test-candidate-iac-witness.sh"
+    },
+    {
       "path": "tests/ea-qualification/test-acceptance-matrix-rc2.py",
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
       "path": "tests/ea-qualification/test-candidate-acceptance-matrix.sh",
+      "basis": "referenced-by:tests/packaging-safety.sh"
+    },
+    {
+      "path": "tests/ea-qualification/test-candidate-iac-witness.sh",
       "basis": "referenced-by:tests/packaging-safety.sh"
     },
     {
@@ -1341,10 +1357,6 @@
       "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
     },
     "scripts/validate_p13_6f_aggregate.py": {
-      "classification": "evidence-only",
-      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
-    },
-    "scripts/validate_p13_7_evidence.py": {
       "classification": "evidence-only",
       "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
     },

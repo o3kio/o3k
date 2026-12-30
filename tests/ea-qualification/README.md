@@ -423,3 +423,32 @@ Do not commit a static `acceptance-matrix-rc3.json` before a real campaign and
 candidate digests exist, and never commit a matrix marked `PASS` without real,
 hashed evidence artifacts. Fresh campaign starters belong in the campaign
 evidence directory (or an explicitly reviewed candidate-bound commit).
+
+## Candidate IaC witness (issue #1437)
+
+`run-candidate-iac-witness.sh` (`preflight` / `run`) binds a P13.7 real-host
+OpenTofu IaC run to exact candidate identity digests and exact verified release
+bundle binaries (`bin/o3kd`, `bin/o3k-network`, `bin/o3k-compute` mapped to
+`O3K_P13_O3KD`, `O3K_P13_NETWORK_BIN`, `O3K_P13_COMPUTE_BIN`, never
+`target/debug`). It verifies the bundle via `verify-release-bundle.sh`
+(integrity-only plus full mode required for `run`) and SHA256SUMS pre/post run,
+checks the pinned OpenTofu 1.12.6 and unmodified provider 3.4.0 toolchain, and
+emits `candidate-iac-witness.json` next to `p13-7-evidence.json` in a fresh
+`0700` evidence directory. Independent verification is via
+[`validate_iac_candidate_witness.py`](../../scripts/validate_iac_candidate_witness.py),
+which re-checks the inner evidence digest and runs `validate_p13_7_evidence.py`;
+its default exit code is non-zero (`2`) for any `result=FAIL` record unless
+`--allow-failed-record` is explicitly passed for forensics.
+
+The witness records `runtime_posture` =
+`p13-harness-spawned-daemons-from-verified-bundle-binaries` because the P13.7
+harness spawns its own root daemons, disposable PostgreSQL database, LVM pool,
+and network namespaces on test ports (no separate `o3k-storage` daemon, not the
+installed systemd EA services). Therefore `not_spec_0052_evidence` is always
+`true`. Terraform is `NOT_RUN` by default (never inferred from OpenTofu), only
+the 9 verified/bounded-verified contract resources appear in
+`verified_resource_scope`, and the 5 `provider-unverified` network resources
+(`route_evidence: missing`) are explicitly excluded. Until executed against a
+real root KVM host and a real candidate bundle, candidate IaC witness status is
+`NOT_RUN`. Mock contract tests live in `test-candidate-iac-witness.sh` and run
+in `tests/packaging-safety.sh`.
