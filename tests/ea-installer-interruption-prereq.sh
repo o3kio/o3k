@@ -34,5 +34,5 @@ grep -Fq 'storage_fault_phase() { o3k_install_fault "$1"; }' "$root/packaging/in
 for phase in disk-selected pv-created vg-created pool-created owned; do
   grep -Fq "o3k_storage_fault $phase" "$root/packaging/ea-storage-admission.sh"
 done
-echo 'EA installer interruption campaign: NOT_RUN (this script is prerequisite-only; no guest runner is implemented)' >&2
+echo 'EA installer interruption campaign: NOT_RUN (prerequisite-only gate; run tests/ea-installer-lvm-interruption-guest.sh on a fresh disposable guest per phase)' >&2
 exit 77
