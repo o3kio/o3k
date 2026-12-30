@@ -480,48 +480,84 @@ Nested KVM and staging prerequisites:
   directory `/root/lvm-ir-runner/` — the runner requires the sibling validator
   beside itself and refuses PASS without it.
 
-Host staging block (run on the campaign host from the clean candidate checkout;
-`scp`/`ssh` options mirror `ea-testlab.sh` `ssh_guest` lines 408–411 with pinned
-`known_hosts` and `HostKeyAlias`; substitute real values for the marked
-placeholders before running):
+Host staging block (run on the campaign host from the clean candidate checkout,
+AFTER §3's build produced `dist/o3k-0.4.1-rc.2` under `$ROOT_DIR` and §3's tar
+step produced `$PWD/candidate-bundle.tar.gz`). Set the five connection values
+at the top from `tests/ea-qualification/ea-testlab.sh` output (or your campaign
+driver's host-IP/pinned-key record) for the **first** fresh guest; repeat the
+host staging block with a NEW guest IP/target and key alias for each of the
+other 4 fresh guests. There are no unexecuted staging steps: this block streams
+the bundle directory itself to `/root/release-bundle`, writes and installs
+`host-pins.env` (`0600`, root-owned), and installs both runner and validator
+into `/root/lvm-ir-runner/`:
 
 ```bash
 set -Eeuo pipefail
-# Replace these placeholders with the real candidate, bundle, and guest values:
-bundle_host=/path/to/extracted/release-bundle
-archive_host=/path/to/candidate-bundle.tar.gz
-domain=o3k-lvm-ir-phase1.example.internal
-ip=192.0.2.10
-SSH_KEY=/path/to/campaign-ed25519
-KNOWN_HOSTS=/path/to/pinned-known-hosts
-eauser=eaoperator
+umask 077
+# Set these per fresh guest from the ea-testlab.sh / campaign VM allocation:
+guest_ip=192.0.2.10
+guest_user=eaoperator
+guest_ssh_target="${guest_user}@${guest_ip}"
+host_key_alias=o3k-lvm-ir-phase1
+ssh_key="$PWD/.campaign-ssh/id_ed25519"
+known_hosts="$PWD/.campaign-ssh/known_hosts"
+[[ -f "$ssh_key" && -f "$known_hosts" ]] || { echo "campaign ssh key / pinned known_hosts missing" >&2; exit 1; }
 
-export O3K_EA_SOURCE_SHA="$(git rev-parse HEAD)"
-export O3K_EA_TREE_SHA="$(git rev-parse 'HEAD^{tree}')"
-export O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum "$archive_host" | awk '{print $1}')"
+# Exact bundle dir and archive path produced by §3:
+# make-release.sh sets OUT_DIR="${O3K_RELEASE_DIST_DIR:-$ROOT_DIR/dist}/o3k-$VERSION".
+bundle_dir="$PWD/dist/o3k-0.4.1-rc.2"
+archive_file="${O3K_EA_ARTIFACT:-$PWD/candidate-bundle.tar.gz}"
+[[ -d "$bundle_dir" && ! -L "$bundle_dir" && -f "$bundle_dir/manifest.json" && -f "$archive_file" ]] || {
+  echo "§3 bundle directory or candidate-bundle.tar.gz is missing" >&2; exit 1;
+}
+
+O3K_EA_SOURCE_SHA="$(git rev-parse HEAD)"
+O3K_EA_TREE_SHA="$(git rev-parse 'HEAD^{tree}')"
+O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum "$archive_file" | awk '{print $1}')"
 # O3K_EXPECTED_INSTALLER_SHA256 is manifest.installer_sha256: sha256 of the outer
-# installer asset (packaging/get-o3k.sh), NOT bundle packaging/install.sh.
-export O3K_EXPECTED_INSTALLER_SHA256="$(sha256sum "$bundle_host/packaging/get-o3k.sh" | awk '{print $1}')"
-python3 - "$bundle_host/manifest.json" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EXPECTED_INSTALLER_SHA256" <<'PY'
+# get-o3k.sh installer asset, cross-checked against the real file below.
+O3K_EXPECTED_INSTALLER_SHA256="$(sha256sum "$bundle_dir/packaging/get-o3k.sh" | awk '{print $1}')"
+python3 -B - "$bundle_dir/manifest.json" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EXPECTED_INSTALLER_SHA256" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
 assert m["source_commit"] == sys.argv[2] and m["source_tree"] == sys.argv[3]
 assert m["installer_sha256"] == sys.argv[4]
+# Note: §3 dev builds omit release_artifact_sha256 in manifest; archive sha is
+# still pinned independently via O3K_RELEASE_ARTIFACT_SHA256 in host-pins.env.
 PY
 
-ssh_opts=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10
-  -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS"
-  -o HostKeyAlias="$domain")
-# Stage the extracted release bundle separately (e.g. verified tar over ssh) so
-# it exists inside the guest at /root/release-bundle; record its guest path below.
-ssh "${ssh_opts[@]}" "$eauser@$ip" 'sudo install -d -m 0700 /root/lvm-ir-runner'
+host_pins="$PWD/host-pins.env"
+(umask 077; cat >"$host_pins" <<EOF
+O3K_EA_SOURCE_SHA=$O3K_EA_SOURCE_SHA
+O3K_EA_TREE_SHA=$O3K_EA_TREE_SHA
+O3K_RELEASE_ARTIFACT_SHA256=$O3K_RELEASE_ARTIFACT_SHA256
+O3K_EXPECTED_INSTALLER_SHA256=$O3K_EXPECTED_INSTALLER_SHA256
+EOF
+)
+chmod 0600 "$host_pins"
+
+ssh_opts=(-i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=10
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts"
+  -o HostKeyAlias="$host_key_alias")
+ssh "${ssh_opts[@]}" "$guest_ssh_target" \
+  'sudo -n sh -c "test ! -e /root/release-bundle && install -d -m 0700 /root/release-bundle /root/lvm-ir-runner"'
+# Stream the extracted bundle directory itself (manifest.json and SHA256SUMS at
+# /root/release-bundle top level, which O3K_TEST_BUNDLE as a directory requires):
+tar -C "$bundle_dir" -cf - . | ssh "${ssh_opts[@]}" "$guest_ssh_target" 'sudo -n tar -C /root/release-bundle -xf -'
+# Stage host-pins.env and both scripts:
+scp "${ssh_opts[@]}" "$host_pins" "$guest_ssh_target:/tmp/host-pins.env"
 scp "${ssh_opts[@]}" tests/ea-installer-lvm-interruption-guest.sh \
-  tests/validate-lvm-interruption-evidence.py "$eauser@$ip:/tmp/"
-ssh "${ssh_opts[@]}" "$eauser@$ip" \
-  'sudo install -m 0755 /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py /root/lvm-ir-runner/ && rm -f /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py'
-printf 'Export these on the guest root shell (or pass over ssh):\nO3K_EA_SOURCE_SHA=%s\nO3K_EA_TREE_SHA=%s\nO3K_RELEASE_ARTIFACT_SHA256=%s\nO3K_EXPECTED_INSTALLER_SHA256=%s\n' \
-  "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_RELEASE_ARTIFACT_SHA256" "$O3K_EXPECTED_INSTALLER_SHA256"
+  tests/validate-lvm-interruption-evidence.py "$guest_ssh_target:/tmp/"
+ssh "${ssh_opts[@]}" "$guest_ssh_target" \
+  'sudo -n install -m 0600 -o root -g root /tmp/host-pins.env /root/lvm-ir-runner/host-pins.env && sudo -n install -m 0755 -o root -g root /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py /root/lvm-ir-runner/ && rm -f /tmp/host-pins.env /tmp/ea-installer-lvm-interruption-guest.sh /tmp/validate-lvm-interruption-evidence.py'
 ```
+
+For the **next** phase, discard this guest, provision a FRESH guest (so
+`guest_ip`, `guest_ssh_target`, and `host_key_alias` point to the new guest),
+and re-run this host staging block from scratch — never reuse a guest across
+the 5 phases. `host-pins.env` is non-secret (hex digests only), mode `0600`,
+root-owned, and carries the host-verified pins to the guest independently of
+any `manifest.json` under test.
 
 Guest preparation block (run as **root** on each fresh guest, AFTER the bundle
 is unpacked at the path below and BEFORE the runner; mirrors
@@ -550,8 +586,13 @@ bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls \
 ```
 
 Guest invocation block (run as **root** ONCE on one fresh guest per phase;
-default shown is bundle-only `bundle-manifest` binding, which works without any
-git checkout or `.git` on the guest — `manifest.json` is always verified):
+substitute ONE of `disk-selected`, `pv-created`, `vg-created`, `pool-created`,
+`owned` for `phase=` on that guest — host campaign driver runs a **separate
+fresh guest per phase**, never a 5-iteration loop on the same guest). Default
+binding is bundle-only `bundle-manifest` (no `.git` needed on the guest); all
+four candidate pins come from the staged, validated `host-pins.env`, never from
+parsing the guest `manifest.json` under test. Attestation is computed on the
+guest from the canonical device and `udevadm` stable ID:
 
 ```bash
 set -Eeuo pipefail
@@ -559,12 +600,40 @@ umask 077
 runner_dir=/root/lvm-ir-runner
 bundle=/root/release-bundle
 device=/dev/vdb                              # dedicated blank raw disk, never root/loop
-phase=disk-selected                          # exactly one of the 5 phases for THIS guest
-artifact_archive=/path/to/candidate-bundle.tar.gz   # original signed candidate archive if copied to guest
+phase=disk-selected                          # ONE of: disk-selected pv-created vg-created pool-created owned
+pins_file="$runner_dir/host-pins.env"
 
-[[ -d "$runner_dir" && ! -L "$runner_dir" ]]
+[[ -d "$runner_dir" && ! -L "$runner_dir" && -d "$bundle" && ! -L "$bundle" ]]
+[[ -f "$pins_file" && ! -L "$pins_file" ]]
+[[ "$(stat -c '%u:%a' "$pins_file")" == "0:600" ]] || { echo "host-pins.env must be root-owned mode 0600" >&2; exit 2; }
+# Strictly allow ONLY the 4 hex KEY=value lines before sourcing (no shell syntax):
+python3 -B - "$pins_file" <<'PY' || { echo "host-pins.env content validation failed" >&2; exit 2; }
+import re, sys
+expected = {
+    "O3K_EA_SOURCE_SHA": 40,
+    "O3K_EA_TREE_SHA": 40,
+    "O3K_RELEASE_ARTIFACT_SHA256": 64,
+    "O3K_EXPECTED_INSTALLER_SHA256": 64,
+}
+seen = {}
+for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    m = re.fullmatch(r"([A-Z0-9_]+)=([0-9a-f]+)", line)
+    if not m or m.group(1) not in expected or len(m.group(2)) != expected[m.group(1)] or int(m.group(2), 16) == 0:
+        raise SystemExit(f"invalid host-pins line: {line!r}")
+    if m.group(1) in seen:
+        raise SystemExit(f"duplicate key in host-pins: {m.group(1)}")
+    seen[m.group(1)] = m.group(2)
+if set(seen) != set(expected):
+    raise SystemExit("host-pins.env missing required pin keys")
+PY
+set -a
+# shellcheck disable=SC1090
+source "$pins_file"
+set +a
+
 canonical_device="$(readlink -f -- "$device")"
 stable_id="$(udevadm info --query=property --name "$canonical_device" | awk -F= '/^(ID_SERIAL|ID_WWN)=/{print $2; exit}')"
+[[ -n "$stable_id" ]] || { echo "target device lacks stable udev identity" >&2; exit 1; }
 attestation=/root/lvm-ir-attestation.txt
 printf 'authorized_disposable=true\ncanonical_device=%s\nstable_id=%s\n' \
   "$canonical_device" "$stable_id" > "$attestation"
@@ -574,21 +643,11 @@ export O3K_TEST_BUNDLE="$bundle"
 export O3K_TEST_DEVICE="$canonical_device"
 export O3K_TEST_DEVICE_ATTESTATION="$attestation"
 export O3K_TEST_FAULT_PHASE="$phase"
-# Source/tree pins: use the values exported from the clean host checkout above
-# (re-derived here from the authenticated bundle manifest only for convenience;
-# confirm they match the host-printed pins before running).
-export O3K_EA_SOURCE_SHA="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$bundle/manifest.json")"
-export O3K_EA_TREE_SHA="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_tree"])' "$bundle/manifest.json")"
-# Artifact digest is the authenticated archive SHA-256 (matches manifest.release_artifact_sha256 when present):
-if [[ -f "$artifact_archive" ]]; then
-  export O3K_RELEASE_ARTIFACT_SHA256="$(sha256sum "$artifact_archive" | awk '{print $1}')"
-else
-  export O3K_RELEASE_ARTIFACT_SHA256="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_artifact_sha256"])' "$bundle/manifest.json")"
-fi
-export O3K_EXPECTED_INSTALLER_SHA256="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["installer_sha256"])' "$bundle/manifest.json")"
-export O3K_INTERRUPTION_EVIDENCE_DIR="/var/tmp/o3k-lvm-interruption-$phase-$(date +%s%N)"  # fresh unused, outside /etc
+export O3K_INTERRUPTION_EVIDENCE_DIR="/var/tmp/lvm-ir-evidence-${phase}-$(date +%s%N)"  # fresh unused per guest, outside /etc
 export O3K_LVM_VOLUME_GROUP=o3kvg                 # dedicated VG, distinct from canary VG and pool name
 export O3K_LVM_THIN_POOL=o3kpool                  # strict charset ^[A-Za-z0-9][A-Za-z0-9_.+-]*$
+# O3K_EA_SOURCE_SHA, O3K_EA_TREE_SHA, O3K_RELEASE_ARTIFACT_SHA256, and
+# O3K_EXPECTED_INSTALLER_SHA256 are already exported from host-pins.env above.
 
 # Default bundle-only binding mode (no git checkout staged on guest):
 export O3K_EA_BIND_FROM_MANIFEST=1
@@ -600,7 +659,7 @@ if (( rc == 0 )); then
   python3 -B "$runner_dir/validate-lvm-interruption-evidence.py" "$O3K_INTERRUPTION_EVIDENCE_DIR/evidence.json"
 fi
 # 0 => verified PASS; 77 => NOT_RUN (never a PASS); 2 => FAIL (snapshots/status retained).
-printf 'runner_rc=%s\n' "$rc"
+printf 'runner_rc=%s evidence_dir=%s\n' "$rc" "$O3K_INTERRUPTION_EVIDENCE_DIR"
 ```
 
 Alternative checkout binding mode (use instead of `O3K_EA_BIND_FROM_MANIFEST=1`
@@ -635,7 +694,14 @@ Source binding and manifest verification (before any LVM or `/etc` mutation):
   `sha256(packaging/get-o3k.sh) == manifest.installer_sha256`. When
   `release_artifact_sha256` is present in `manifest.json` it must equal
   `O3K_RELEASE_ARTIFACT_SHA256`; evidence records
-  `release_artifact_sha256_in_manifest: true/false` accordingly. Bundle
+  `release_artifact_sha256_in_manifest: true/false` accordingly. With §3's default build
+  (`make-release.sh` run without a pre-sealed `O3K_RELEASE_ARTIFACT_SHA256`),
+  that manifest key is absent: the runner records
+  `release_artifact_sha256_in_manifest: false` and still binds the exact
+  `candidate-bundle.tar.gz` archive digest via `O3K_RELEASE_ARTIFACT_SHA256`
+  from `host-pins.env` together with `verify-release-bundle.sh` (`SHA256SUMS`)
+  and the manifest/installer digests above — no guest-side fallback reads the
+  missing manifest key. Bundle
   `packaging/install.sh` remains covered by bundle `SHA256SUMS` (verified in
   both full and `--integrity-only` modes) and its digest is recorded separately
   as `candidate.bundle_installer_script_sha256`.
