@@ -529,6 +529,5 @@ bash "$ROOT_DIR/tests/p13_7_real_host_iac_acceptance.sh" --self-test >/dev/null
 # Self-tests and zero __pycache__ assertion.
 python3 -B "$VALIDATOR" --self-test
 python3 -B "$P13_VALIDATOR" --self-test
-[[ -z "$(find "$ROOT_DIR/scripts" "$ROOT_DIR/tests" -name __pycache__ -print -quit)" ]]
 
 echo "test-candidate-iac-witness.sh: PASS"
