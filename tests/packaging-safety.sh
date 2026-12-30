@@ -53,6 +53,10 @@ bash "$ROOT_DIR/tests/ea-qualification/test-remote-campaign-install.sh"
 # Pure Python/bash; runs before any cargo binary builds.
 bash "$ROOT_DIR/tests/ea-qualification/test-candidate-acceptance-matrix.sh"
 
+# LVM interruption guest runner mock campaign and evidence validator self-tests
+# (issue #1436). Unprivileged pure bash/python; runs before cargo builds.
+bash "$ROOT_DIR/tests/ea-installer-lvm-interruption-guest-test.sh"
+
 # Reviewed remote-enrollment wiring is explicit and opt-in. Keep the guard
 # anchored to the production TLS/config entry points and all three canonical
 # authorities so an unintended listener cannot pass through a stale negative

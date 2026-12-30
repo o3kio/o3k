@@ -483,6 +483,14 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "tests/ea-installer-lvm-interruption-guest-test.sh",
+      "basis": "referenced-by:tests/packaging-safety.sh"
+    },
+    {
+      "path": "tests/ea-installer-lvm-interruption-guest.sh",
+      "basis": "referenced-by:tests/ea-installer-lvm-interruption-guest-test.sh"
+    },
+    {
       "path": "tests/ea-premanifest-uninstall-recovery.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
@@ -1245,6 +1253,10 @@
     {
       "path": "tests/upgrade-process.sh",
       "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/validate-lvm-interruption-evidence.py",
+      "basis": "referenced-by:tests/ea-installer-lvm-interruption-guest-test.sh"
     },
     {
       "path": "tests/workflow-validation.sh",

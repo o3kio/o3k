@@ -2700,10 +2700,13 @@ o3k_check_storage_admission() {
       [[ -f "$path" && ! -L "$path" ]] || { echo "incomplete storage ownership state: $path" >&2; return 2; }
     done
   else
-    # An interrupted transaction may precede identity/key, environment, or
-    # configuration-ledger publication. Any state that is present must still be
-    # a regular non-symlink file, identity/key publication must be paired, and
-    # the caller proves present paths are owned by the transaction marker.
+    # An interrupted transaction may precede storage ownership-key, environment,
+    # or configuration-ledger publication (installation identity is provisioned
+    # before the storage transaction). Present paths must be regular non-symlink
+    # files; installation identity/local-key must be paired, ownership.key when
+    # present must pair with installation identity, and storage env/projection
+    # must pair with ownership.key. The caller proves present paths are owned by
+    # the transaction marker.
     for path in "$identity" "$local_key" "$key" "$env" "$ledger"; do
       if [[ -e "$path" || -L "$path" ]]; then
         [[ -f "$path" && ! -L "$path" ]] || {
@@ -2717,9 +2720,9 @@ o3k_check_storage_admission() {
       echo "incomplete storage ownership state: identity/local-key publication is partial" >&2
       return 2
     }
-    if [[ -e "$identity" || -L "$identity" || -e "$key" || -L "$key" ]]; then
-      [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || {
-        echo "incomplete storage ownership state: identity/key publication is partial" >&2
+    if [[ -e "$key" || -L "$key" ]]; then
+      [[ -f "$key" && ! -L "$key" && -f "$identity" && ! -L "$identity" ]] || {
+        echo "incomplete storage ownership state: storage ownership key lacks installation identity" >&2
         return 2
       }
     fi
@@ -2745,17 +2748,13 @@ o3k_check_storage_admission() {
       fi
     done
   fi
-  local identity_output identity_values=() installation_id site_id artifact
-  if [[ -e "$identity" || -L "$identity" || -e "$key" || -L "$key" ]]; then
-    [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || return 2
-    identity_output="$(o3k_storage_identity_values "$identity")" || {
+  if [[ -e "$identity" || -L "$identity" ]]; then
+    o3k_storage_identity_values "$identity" >/dev/null || {
       echo "installation identity is malformed or unverified" >&2; return 2;
     }
-    mapfile -t identity_values <<<"$identity_output"
-    [[ "${#identity_values[@]}" == 3 ]] || return 2
-    installation_id="${identity_values[0]}"
-    site_id="${identity_values[1]}"
-    artifact="${identity_values[2]}"
+  fi
+  if [[ -e "$key" || -L "$key" ]]; then
+    [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || return 2
     o3k_storage_py scope-digest "$identity" "$key" "$namespace" storage >/dev/null || return 2
   fi
   local transaction_arg=""
