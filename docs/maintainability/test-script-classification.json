@@ -891,6 +891,10 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "tests/p13_7_real_host_iac_acceptance.sh",
+      "basis": "referenced-by:tests/ea-qualification/test-candidate-iac-witness.sh"
+    },
+    {
       "path": "tests/p15_7_api_read_retry_guards.sh",
       "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
     },
@@ -1717,10 +1721,6 @@
       "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
     },
     "tests/p13_6f_privileged_security_supplement.sh": {
-      "classification": "evidence-only",
-      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
-    },
-    "tests/p13_7_real_host_iac_acceptance.sh": {
       "classification": "evidence-only",
       "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
     },

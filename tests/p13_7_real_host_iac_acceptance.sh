@@ -501,7 +501,7 @@ EXECUTION_HOST="$(hostname -f 2>/dev/null || hostname)"
 # Fail fast if the disposable identity is not actually connectable before
 # any daemon depends on it.
 PGPASSWORD="$DB_PASSWORD" psql "$DB_URL" -v ON_ERROR_STOP=1 -Atqc "SELECT current_user" \
-    || { echo "P13.7 BLOCKED: disposable postgres identity not connectable at $DB_URL" >&2; exit 2; }
+    || { echo "P13.7 BLOCKED: disposable postgres identity not connectable at ${DB_URL/:$DB_PASSWORD@/:****@}" >&2; exit 2; }
 
 # ---------------------------------------------------------------------------
 # Disposable LVM profile
