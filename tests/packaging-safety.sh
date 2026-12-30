@@ -41,6 +41,10 @@ if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
 fi
 [[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
 
+# EA candidate P13.7 IaC witness wrapper/validator mock contract (issue #1437).
+# Pure bash/python with mock bundle and harness; runs before cargo builds.
+bash "$ROOT_DIR/tests/ea-qualification/test-candidate-iac-witness.sh"
+
 # Remote compute enrollment admission, secret hygiene, and idempotent retry
 # orchestration (issue #1425 / ADR-0194). Runs before cargo binary builds.
 bash "$ROOT_DIR/tests/remote-compute-installer.sh"

@@ -423,3 +423,78 @@ Do not commit a static `acceptance-matrix-rc3.json` before a real campaign and
 candidate digests exist, and never commit a matrix marked `PASS` without real,
 hashed evidence artifacts. Fresh campaign starters belong in the campaign
 evidence directory (or an explicitly reviewed candidate-bound commit).
+
+## Candidate IaC witness (issue #1437)
+
+`run-candidate-iac-witness.sh` (`preflight` / `run`) binds a P13.7 real-host
+OpenTofu IaC run to exact candidate identity digests and exact release-bundle
+binary bytes. Independent verification of a produced witness (also tested in
+`test-candidate-iac-witness.sh`) is:
+
+```sh
+python3 scripts/validate_iac_candidate_witness.py /abs/evidence-dir/candidate-iac-witness.json --bundle-dir /abs/extracted-bundle
+```
+
+Validator exit `0` proves schema, byte-to-pin bundle/manifest consistency
+(re-hashing `manifest.json`, `packaging/get-o3k.sh`, the three binaries, and
+`SHA256SUMS` itself when `--bundle-dir` is given), inner evidence hash binding,
+and `validate_p13_7_evidence.py` subprocess PASS. It does **not** prove
+external release authenticity: candidate `artifact_sha256` and `manifest_sha256`
+pins **MUST** come from externally authenticated signed `release-digests.txt`
+or protected release metadata, never from inside the same untrusted local
+bundle being tested. By default validator exit is `2` on any `result=FAIL`
+record (use `--allow-failed-record` only for forensic inspection of a
+consistent, tamper-checked FAIL record).
+
+Key semantics and honesty boundaries:
+
+- **Bundle checks and signatures:** `release_bundle.bundle_verifier_full_mode:
+  true` means `packaging/verify-release-bundle.sh` `full` mode passed — that is
+  layout, `SHA256SUMS`, executable, A10/fault-injection string, and glibc floor
+  checks only, not signature verification.
+  `release_bundle.release_signature_verified` is always `false`.
+- **Mandatory manifest chain:** `manifest.json` must exist and satisfy
+  `sha256(manifest.json) == manifest_sha256` (plus its `SHA256SUMS` entry),
+  `source_commit == source_sha`, `source_tree == tree_sha`, `version` = tag
+  without its single leading `v`, `installer_sha256 == installer_sha256`, and
+  `sha256(packaging/get-o3k.sh) == installer_sha256`. When
+  `release_artifact_sha256` is present in `manifest.json` it must equal
+  `artifact_sha256`; `run` additionally requires that key present
+  (`release_bundle.artifact_pin_in_manifest: true`) while `preflight` can
+  report a dev manifest with `artifact_pin_in_manifest: false`. Inner evidence
+  `tested_runtime_head_sha` is echoed from `P13_7_TESTED_RUNTIME_HEAD` by the
+  harness (`tested_runtime_head_is_self_reported: true`); the real link is the
+  manifest + `SHA256SUMS` + direct binary hashes.
+- **Binary mapping and posture:** `bin/o3kd`, `bin/o3k-network`,
+  `bin/o3k-compute` are passed via `O3K_P13_O3KD`, `O3K_P13_NETWORK_BIN`,
+  `O3K_P13_COMPUTE_BIN` (never `target/debug`) and hashed pre/post run.
+  `runtime_posture` is `p13-harness-spawned-daemons-from-verified-bundle-binaries`:
+  the harness spawns its own root daemons, disposable PostgreSQL DB, LVM pool,
+  and network namespaces on test ports (no separate `o3k-storage` daemon, not
+  systemd EA services), so `not_spec_0052_evidence` is `true`. Harness logs are
+  redacted of PostgreSQL URI passwords and `password=`/`token=` values before
+  being saved as `harness-stdout.log` / `harness-stderr.log` and bound in
+  `evidence_files`.
+- **Engines:** OpenTofu 1.12.6 with unmodified provider 3.4.0 is the only engine
+  P13.7 executes. `engines.terraform` is **always** `"NOT_RUN"` with reason
+  `"P13.7 harness executes OpenTofu 1.12.6 only"`; hand-supplied Terraform
+  evidence flags are removed and rejected. Any Terraform compatibility claim
+  requires separate future harness evidence.
+- **Contract scope metadata (not a parity claim):** scope fields
+  `contract_non_unverified_resources`, `contract_provider_unverified_resources`,
+  and `provider_evidence_tiers` are derived directly from
+  `contracts/iac-openstack-profile-v1.yaml` (`provider_evidence`), with
+  `scope_source: "contracts/iac-openstack-profile-v1.yaml provider_evidence"`.
+  The 9 non-unverified entries span three distinct tiers, never one flat
+  "verified" label: 2 data sources with `provider-verified`, 5 managed
+  resources with bounded `provider-lifecycle-verified (bounded P13.2A/B/C/D
+  subset)` (grouped under `provider-lifecycle-verified (bounded P13.2 subset)`
+  in `provider_evidence_tiers`), and 2 volume resources with
+  `bounded-provider-lifecycle-verified`. The other 5 network resources carry
+  `provider-unverified` (`route_evidence: missing`) in the contract **even
+  though the P13.7 OpenTofu graph exercises them**; this contract-vs-P13.7
+  discrepancy is a contract-metadata follow-up for owner/evidence review (the
+  contract YAML is intentionally unchanged here).
+- **Execution gate:** candidate IaC witness status is `NOT_RUN` until executed
+  on a real root KVM host against a real release bundle with externally pinned
+  signed digests. Mock contract tests run in `tests/packaging-safety.sh`.
